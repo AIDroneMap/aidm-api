@@ -18,7 +18,7 @@ bun tests/compat/run.js --app <dir> [--update] [--only <scenario>] [--keep] -- <
 ```
 
 - `--app <dir>`: the folder that holds the runnable API. Today that is the repository root. Later it can be an unpacked release archive with a compiled executable.
-- `<command> [args...]`: how to start the API, for example `bun index.js` or `./aidm-api` (or `aidm-api.exe`). If the first element is a relative path that exists inside the app copy, the harness uses that file. The harness adds `--test --port <free port>` and the flags of the scenario.
+- `<command> [args...]`: how to start the API, for example `bun index.js` or `./aidm-api` (or `aidm-api.exe`). If the first element is a relative path that exists inside the app copy, the harness uses that file. The harness adds `--test --port <free port>` and the flags of the scenario. The `windows-engine` scenario leaves out `--test`.
 - `--update`: write the golden files instead of comparing. Record them only with both `unzip` and `7z` on PATH (the harness refuses otherwise). The exceptions are `--only zip-input-no-tools` and `--only images-path`, which can be recorded on any machine.
 - `--only <scenario>`: run one scenario.
 - `--keep`: keep the temporary copy of the app (for debugging).
@@ -66,6 +66,7 @@ Test images and zip files are generated at run time from seeded random bytes. No
 | `skip-assets` | `--test_skip_orthophotos --test_skip_dems` | Content of `all.zip` without orthophotos and DEMs |
 | `webhook` | `--webhook http://127.0.0.1:<port>/hook` | The webhook call (method, path, content type, body), and the retry after a 500 answer |
 | `images-path` | `--images_root tests/images-root` | `imagesPath` in `/info`, a task from a folder through the chunked route (with a GCP file uploaded next to it) and through `/task/new`, the images folder holding only the top-level accepted files, the source folder unchanged after the tasks are removed, and the refusals: outside the root, missing folder, no supported file, with `zipurl`. The scenario creates the folder in the app copy at run time, with seeded bytes, a subfolder and a `.txt` file. |
+| `windows-engine` | `--odx_path engine`, without `--test` | Windows only, and only when a Python install is on PATH; skipped elsewhere. The harness builds a minimal engine package in the app copy: `VERSION`, `ENGINE`, a `win32env.bat` that sets a marker variable and puts `python\` first on PATH, `modules/config.py` for the list of options, a `run.py`, and `python\` as a junction to the Python install on PATH. The API runs one real task on it. The task must complete, with the marker variable in the engine's environment, Python started with `-X utf8` from `engine\python` in the engine folder, a task option that holds `cmd.exe` syntax passed through unchanged with no command run, the line `run.py` printed in the task output, and the file `run.py` wrote in `all.zip`. The scenario checks this itself and has no golden file. It removes the junction alone before it deletes the copy, and keeps the copy if that fails. |
 
 Each golden file is `golden/<scenario>.json`: an array of `{ step, request, response }`. A response has `status`, a few headers and `body`.
 

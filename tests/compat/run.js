@@ -186,10 +186,18 @@ function readZipEntries(buf) {
         const commentLen = buf.readUInt16LE(pos + 32);
         const name = buf.toString('utf8', pos + 46, pos + 46 + nameLen);
         if (name === modelPath) checkModelEntry(buf, pos);
-        entries.push({ name, size });
+        entries.push({ name, size, central: pos });
         pos += 46 + nameLen + extraLen + commentLen;
     }
     return entries;
+}
+
+// Returns the bytes of the zip entry whose central directory record starts at central
+function zipEntryBytes(buf, central) {
+    const local = buf.readUInt32LE(central + 42);
+    const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+    const data = buf.subarray(start, start + buf.readUInt32LE(central + 20));
+    return buf.readUInt16LE(central + 10) === 8 ? zlib.inflateRawSync(data) : data;
 }
 
 // ---------------------------------------------------------------------------
@@ -546,7 +554,8 @@ function envWithoutTools() {
 // ---------------------------------------------------------------------------
 // Server process
 
-function startServer(command, copyDir, port, flags, noTools) {
+// A live scenario starts the API without --test, so it runs a real engine
+function startServer(command, copyDir, port, flags, noTools, live) {
     const full = resolveCommand(command, copyDir);
     let env = process.env;
     if (noTools) {
@@ -554,7 +563,7 @@ function startServer(command, copyDir, port, flags, noTools) {
         full[0] = findOnPath(full[0]);
         env = envWithoutTools();
     }
-    const args = full.slice(1).concat(['--test', '--port', String(port)], flags);
+    const args = full.slice(1).concat(live ? [] : ['--test'], ['--port', String(port)], flags);
     const server = { lines: [], firstLines: [], dumpErrors: [], exited: false, exitInfo: null, exitCode: null, closed: false, child: null };
     const keep = chunk => {
         String(chunk).split(/\r?\n/).forEach(l => {
@@ -1291,6 +1300,130 @@ scenarios.push({
 });
 
 // ---------------------------------------------------------------------------
+// Live engine on Windows
+
+// The folder of the Python install that runs on PATH, or null when there is
+// none. The Microsoft Store stub on PATH fails the check and gives null.
+function findPythonHome() {
+    let exe;
+    try { exe = findOnPath('python'); } catch (e) { return null; }
+    const r = spawnSync(exe, ['-c', 'import sys; print(sys.base_prefix)'], { encoding: 'utf8', windowsHide: true });
+    if (r.error || r.status !== 0) return null;
+    const home = r.stdout.trim();
+    return fs.existsSync(path.join(home, 'python.exe')) ? home : null;
+}
+
+const LIVE_MARKER = 'set by win32env.bat';
+const LIVE_STDOUT = 'live engine: run.py started';
+const LIVE_REPORT = 'odm_report/live-engine.json';
+// A task option value that cmd.exe would read as syntax, with a non-ASCII letter
+const LIVE_NOTE = 'a "b" & echo injected> injected.txt & %PATH% | c ^ d <e> Zoë';
+
+// The smallest engine package the API runs on Windows: the files that
+// libs/odmRunner.js and helpers/odm_python.bat read, with python\ as a
+// junction to the Python install that runs on PATH. win32env.bat sets a
+// marker variable and puts python\ first on PATH, as the package's own does.
+// run.py writes what it received into an output file and prints one line.
+function makeLiveEngine(engine, pythonHome) {
+    const write = (name, text) => {
+        fs.mkdirSync(path.dirname(path.join(engine, name)), { recursive: true });
+        fs.writeFileSync(path.join(engine, name), text);
+    };
+    write('VERSION', '0.0.0\n');
+    write('ENGINE', 'aidm\n');
+    write('win32env.bat', ['@echo off', 'set "AIDM_LIVE_MARKER=' + LIVE_MARKER + '"', 'set "PATH=%~dp0python;%PATH%"', ''].join('\r\n'));
+    write(path.join('modules', 'config.py'), [
+        'def config(parser=None):',
+        "    parser.add_argument('--project-path', metavar='<path>', type=str, help='Project folder')",
+        "    parser.add_argument('name', metavar='<dataset name>', type=str, nargs='?', default='code', help='Dataset name')",
+        "    parser.add_argument('--live-note', metavar='<string>', type=str, default='none', help='Text that run.py writes back')",
+        ''
+    ].join('\n'));
+    write('run.py', [
+        'import json, os, sys',
+        'args = sys.argv[1:]',
+        "out = os.path.join(args[args.index('--project-path') + 1], args[-1], 'odm_report')",
+        'os.makedirs(out, exist_ok=True)',
+        'report = {',
+        "    'marker': os.environ.get('AIDM_LIVE_MARKER'),",
+        "    'utf8_mode': sys.flags.utf8_mode,",
+        "    'x_utf8': 'utf8' in sys._xoptions,",
+        "    'executable': sys.executable,",
+        "    'cwd': os.getcwd(),",
+        "    'args': args,",
+        '}',
+        "with open(os.path.join(out, 'live-engine.json'), 'w') as f:",
+        '    json.dump(report, f)',
+        "print('" + LIVE_STDOUT + "')",
+        ''
+    ].join('\n'));
+    fs.symlinkSync(pythonHome, path.join(engine, 'python'), 'junction');
+}
+
+// Removes the python\ junction alone, so that deleting the app copy never
+// reaches the Python install. Throws when the junction is still there.
+function removeLiveEngineLink(engine) {
+    const link = path.join(engine, 'python');
+    try { fs.rmdirSync(link); } catch (e) { try { fs.unlinkSync(link); } catch (e2) { /* checked below */ } }
+    let left = true;
+    try { fs.lstatSync(link); } catch (e) { left = false; }
+    if (left) throw new Error('Cannot remove the junction ' + link);
+}
+
+function realPath(p) {
+    return (fs.realpathSync.native || fs.realpathSync)(p).toLowerCase();
+}
+
+// On Windows the API runs a real engine: no --test, and a relative
+// --odx_path. One task must load the environment of win32env.bat, start the
+// package's Python with -X utf8 on run.py from the engine folder, pass a task
+// option that holds cmd.exe syntax through unchanged, stream the engine's
+// output, and put the engine's output file in all.zip. The scenario checks
+// all of it itself and has no golden file.
+scenarios.push({
+    name: 'windows-engine',
+    live: true,
+    flags: () => ['--odx_path', 'engine'],
+    prepare: (copyDir, env) => {
+        // The copy skips data/, which a release archive holds and the API needs outside test mode
+        fs.mkdirSync(path.join(copyDir, 'data'));
+        makeLiveEngine(path.join(copyDir, 'engine'), env.pythonHome);
+    },
+    cleanup: copyDir => removeLiveEngineLink(path.join(copyDir, 'engine')),
+    run: async function (c) {
+        const engine = path.join(c.appDir, 'engine');
+        const t = await c.newTask('task new', '/task/new', {
+            fields: { name: 'live engine', options: JSON.stringify([{ name: 'live-note', value: LIVE_NOTE }]) },
+            files: c.images('v', 2)
+        });
+        if (!t) throw new Error('The API did not create the task: ' + JSON.stringify(c.entries[c.entries.length - 1].response));
+        const info = await c.waitFinal(t);
+        const output = await c.quiet(taskPath(t, '/output'));
+        if (info.status.code !== 40) {
+            throw new Error('The task did not complete: ' + JSON.stringify(info.status) + '\nTask output:\n' + (output || []).join('\n'));
+        }
+
+        const zip = await httpRequest(c.port, { method: 'GET', path: taskPath(t, '/download/all.zip') });
+        const entries = zip.status === 200 ? readZipEntries(zip.body) : null;
+        const entry = entries && entries.find(e => e.name === LIVE_REPORT);
+        if (!entry) throw new Error('all.zip (HTTP ' + zip.status + ') has no ' + LIVE_REPORT);
+        const report = JSON.parse(zipEntryBytes(zip.body, entry.central).toString('utf8'));
+        const noteAt = report.args.indexOf('--live-note');
+
+        const problems = [];
+        if (!Array.isArray(output) || output.indexOf(LIVE_STDOUT) === -1) problems.push('The task output does not hold the line run.py printed');
+        if (report.marker !== LIVE_MARKER) problems.push('The engine did not get the environment of win32env.bat');
+        if (report.utf8_mode !== 1 || !report.x_utf8) problems.push('Python did not start with -X utf8');
+        if (!/[\\/]engine[\\/]python[\\/]python\.exe$/i.test(report.executable)) problems.push('The engine did not run on the package Python: ' + report.executable);
+        if (realPath(report.cwd) !== realPath(engine)) problems.push('The engine did not run in the engine folder: ' + report.cwd);
+        if (noteAt === -1 || report.args[noteAt + 1] !== LIVE_NOTE) problems.push('The task option did not reach run.py unchanged: ' + JSON.stringify(report.args));
+        if ([engine, c.appDir].some(d => fs.existsSync(path.join(d, 'injected.txt')))) problems.push('A shell ran a command from the task option');
+        if (problems.length) throw new Error(problems.join('\n') + '\nReport of run.py: ' + JSON.stringify(report));
+        return 'Windows: the engine ran with the environment of win32env.bat and Python -X utf8, and its output file is in all.zip';
+    }
+});
+
+// ---------------------------------------------------------------------------
 // Running
 
 function parseArgs(argv) {
@@ -1395,6 +1528,7 @@ async function runScenario(sc, opts, env) {
     let server = null;
     try {
         copyApp(opts.appDir, copyDir);
+        if (sc.prepare) sc.prepare(copyDir, env);
         const port = await freePort();
         const socketPath = sc.socket ? path.join(copyDir, 'api.sock') : null;
         if (socketPath && process.platform === 'win32') {
@@ -1410,12 +1544,16 @@ async function runScenario(sc, opts, env) {
             return result;
         }
         const flags = sc.flags(env).concat(socketPath ? ['--socket', socketPath] : []);
-        server = startServer(opts.command, copyDir, port, flags, !!sc.noTools);
+        server = startServer(opts.command, copyDir, port, flags, !!sc.noTools, !!sc.live);
         const target = socketPath || port;
         await waitReady(server, target);
         const ctx = makeContext(env, port, copyDir, target);
-        await sc.run(ctx);
+        const note = await sc.run(ctx);
         result.steps = ctx.entries.length;
+        if (sc.live) {
+            result.note = note;
+            return result;
+        }
 
         if (sc.logLines) {
             sc.logLines(port).forEach(line => {
@@ -1457,6 +1595,15 @@ async function runScenario(sc, opts, env) {
         if (server) {
             result.log = server.lines.slice(-50);
             await stopServer(server);
+        }
+        if (sc.cleanup) {
+            try {
+                sc.cleanup(copyDir);
+            } catch (e) {
+                // Deleting the copy could follow a link left in it
+                result.error = (result.error ? result.error + '\n' : '') + e.message + '; the copy is kept: ' + copyDir;
+                return result;
+            }
         }
         if (!opts.keep) rmrf(copyDir);
         else console.log('Kept ' + copyDir);
@@ -1508,7 +1655,8 @@ async function main() {
     };
     const zipSrv = await startZipServer(zipFiles);
     const hook = await startHookServer();
-    const env = { zipPort: zipSrv.port, hook, tools };
+    const pythonHome = process.platform === 'win32' && list.some(s => s.live) ? findPythonHome() : null;
+    const env = { zipPort: zipSrv.port, hook, tools, pythonHome };
 
     let failed = 0;
     const skipped = [];
@@ -1517,6 +1665,12 @@ async function main() {
     for (const sc of list) {
         if (sc.needsUnzip && !canUnzip) {
             const reason = 'neither unzip nor 7z is on PATH (the golden file holds the messages of the tools; zip-input-no-tools checks the case without them)';
+            console.log('SKIP ' + sc.name + ': ' + reason);
+            skipped.push(sc.name + ' (' + reason + ')');
+            continue;
+        }
+        if (sc.live && (process.platform !== 'win32' || !pythonHome)) {
+            const reason = process.platform !== 'win32' ? 'runs only on Windows' : 'no Python on PATH to stand in for the engine package Python';
             console.log('SKIP ' + sc.name + ': ' + reason);
             skipped.push(sc.name + ' (' + reason + ')');
             continue;
