@@ -9,6 +9,8 @@ const vm = require('vm');
 const { createRequire } = require('module');
 
 const root = path.join(__dirname, '..', '..');
+// The API's working folder on Windows, against which a relative --odx_path resolves
+const apiFolder = 'C:\\AIDM package';
 const engine = 'C:\\AIDM package\\engine';
 const logger = { info() {}, warn() {}, debug() {}, error() {} };
 
@@ -32,7 +34,13 @@ function fakeChild() {
     return child;
 }
 
-function loadRunner({ platform, setStatus = 0 }) {
+// path.win32.resolve on a non-Windows machine resolves against a POSIX
+// working folder, so the Windows case resolves against apiFolder instead.
+const win32Path = Object.assign({}, path.win32, {
+    resolve: (...parts) => path.win32.resolve(apiFolder, ...parts)
+});
+
+function loadRunner({ platform, setStatus = 0, odxPath }) {
     const calls = { spawn: [], spawnSync: [] };
     const childProcess = {
         spawn(file, args, options) {
@@ -48,8 +56,8 @@ function loadRunner({ platform, setStatus = 0 }) {
     const overrides = {
         child_process: childProcess,
         os: { platform: () => platform },
-        path: platform === 'win32' ? path.win32 : path.posix,
-        '../config.js': { odx_path: platform === 'win32' ? engine : '/code', test: false },
+        path: platform === 'win32' ? win32Path : path.posix,
+        '../config.js': { odx_path: odxPath || (platform === 'win32' ? engine : '/code'), test: false },
         './logger': logger
     };
     const filename = path.join(root, 'libs', 'odmRunner.js');
@@ -123,6 +131,18 @@ test('on Windows the engine gets exactly the environment win32env.bat reported',
         PROJECT_NOTE: 'a=b',
         USERPROFILE: 'C:\\Users\\Zoë'
     });
+});
+
+test('on Windows a relative --odx_path resolves against the API working folder', () => {
+    const { runner, calls } = loadRunner({ platform: 'win32', odxPath: 'engine' });
+    runner.run(hostile, 'task-uuid', () => {}, () => {});
+
+    expect(calls.spawnSync[0].options.cwd).toBe(engine);
+    expect(calls.spawnSync[0].args[4]).toBe(`"call "${engine}\\win32env.bat" >nul && set"`);
+    const { file, args, options } = calls.spawn[0];
+    expect(file).toBe(`${engine}\\python\\python.exe`);
+    expect(args.slice(0, 3)).toEqual(['-X', 'utf8', `${engine}\\run.py`]);
+    expect(options.cwd).toBe(engine);
 });
 
 test('on Windows the engine output streams and its exit code reaches the caller', () => {

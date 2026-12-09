@@ -26,18 +26,26 @@ let config = require('../config.js');
 let logger = require('./logger');
 let utils = require('./utils');
 
+// Returns the engine folder, config.odx_path, as an absolute path. A relative
+// --odx_path is relative to the API's working folder, and the engine starts
+// with the engine folder as its working folder, so every path built for the
+// engine must be absolute.
+function enginePath(){
+    return path.resolve(config.odx_path);
+}
+
 // Returns the environment that the engine package's win32env.bat sets, as
 // cmd.exe reports it after a call to the script. The script gets no argument,
-// so no task option ever reaches cmd.exe. Depends on cmd.exe and on
-// config.odx_path, which holds win32env.bat. Throws when the script fails.
-function loadWin32Env(env){
-    const script = path.join(config.odx_path, "win32env.bat");
+// so no task option ever reaches cmd.exe. Depends on cmd.exe and on the
+// absolute engine folder, which holds win32env.bat. Throws when the script fails.
+function loadWin32Env(engine, env){
+    const script = path.join(engine, "win32env.bat");
 
     // /s strips the outer quotes and keeps the rest verbatim, so the quoted
     // script path reaches cmd.exe as written. /u writes the output of set in
     // UTF-16LE, so a value in any language survives the pipe.
     const result = spawnSync("cmd.exe", ["/d", "/u", "/s", "/c", `"call "${script}" >nul && set"`],
-        { cwd: config.odx_path, env, windowsVerbatimArguments: true, windowsHide: true, timeout: 60000 });
+        { cwd: engine, env, windowsVerbatimArguments: true, windowsHide: true, timeout: 60000 });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`${script} exited with code ${result.status}`);
 
@@ -77,11 +85,12 @@ module.exports = {
         // On Windows the API starts the package's Python on run.py the way
         // run.bat does. Node and Bun refuse to spawn a .bat file without a
         // shell (CVE-2024-27980), and a shell would parse the task options.
-        let command = path.join(config.odx_path, "run.sh");
+        const engine = enginePath();
+        let command = path.join(engine, "run.sh");
         let args = params;
         if (windows){
-            command = path.join(config.odx_path, "python", "python.exe");
-            args = ["-X", "utf8", path.join(config.odx_path, "run.py")].concat(params);
+            command = path.join(engine, "python", "python.exe");
+            args = ["-X", "utf8", path.join(engine, "run.py")].concat(params);
         }
 
         logger.info(`About to run: ${command} ${args.join(" ")}`);
@@ -110,13 +119,13 @@ module.exports = {
         env.ODM_NONINTERACTIVE = 1;
         if (windows){
             try{
-                env = loadWin32Env(env);
+                env = loadWin32Env(engine, env);
             }catch(err){
                 process.nextTick(() => done(err));
                 return;
             }
         }
-        let childProcess = spawn(command, args, {cwd: config.odx_path, env});
+        let childProcess = spawn(command, args, {cwd: engine, env});
 
         childProcess
             .on('exit', (code, signal) => done(null, code, signal))
@@ -169,14 +178,14 @@ module.exports = {
             // Launch
             const env = utils.clone(process.env);
             env.ODX_OPTIONS_TMP_FILE = utils.tmpPath(".json");
-            env.ODX_PATH = config.odx_path;
+            env.ODX_PATH = enginePath();
             const shQuote = s =>  {
                 s = s.replace(/"/g, "")
                 return `"${s}"`;
             }
 
             let childProcess = spawn(pythonExe, [shQuote(appRoot.resolve("helpers", "odmOptionsToJson.py")),
-                    "--project-path", shQuote(config.odx_path), "bogusname"], { env, shell: true });
+                    "--project-path", shQuote(env.ODX_PATH), "bogusname"], { env, shell: true });
     
             // Cleanup on done
             let handleResult = (err, result) => {
