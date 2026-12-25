@@ -28,7 +28,7 @@ const Task = require('./Task');
 const async = require('async');
 const odmInfo = require('./odmInfo');
 const { download } = require('./httpClient');
-const ziputils = require('./ziputils');
+const taskArchive = require('./taskArchive');
 const imagesPath = require('./imagesPath');
 const statusCodes = require('./statusCodes');
 const logger = require('./logger');
@@ -208,6 +208,7 @@ module.exports = {
         let destPath = path.join(Directories.data, req.id);
         let destImagesPath = path.join(destPath, "images");
         let destGcpPath = path.join(destPath, "gcp");
+        let task;
 
         const checkMaxImageLimits = (cb) => {
             if (!config.maxImages) cb();
@@ -297,26 +298,19 @@ module.exports = {
                         // Move to project root
                         cb => movePath(path.join(destImagesPath, "seed.zip"), seedFileDst, cb),
                         
-                        // Extract
-                        cb => {
-                            ziputils.unzip(seedFileDst, destPath, cb);
-                        },
-
-                        // Remove
-                        cb => {
-                            fs.exists(seedFileDst, exists => {
-                                if (exists) fs.unlink(seedFileDst, cb);
-                                else cb();
-                            });
-                        }
+                        // Extract and remove
+                        cb => taskArchive.unpackSeed(seedFileDst, destPath, (err, leftOut) => {
+                            if (err) return cb(err);
+                            leftOut.names.forEach(name => task.output.push(`Left out of seed.zip: ${JSON.stringify(name)}`));
+                            if (leftOut.more > 0) task.output.push(`Left out of seed.zip: ${leftOut.more} more`);
+                            cb();
+                        })
                     ], cb);
                 }
 
                 const handleZipUrl = (cb) => {
-                    // Extract images
-                    ziputils.unzip(path.join(destImagesPath, "zipurl.zip"), 
-                                    destImagesPath, 
-                                    cb, true);
+                    // Extract images and remove the archive
+                    taskArchive.unpackImages(path.join(destImagesPath, "zipurl.zip"), destImagesPath, cb);
                 }
 
                 // Find and handle zip files and extract
@@ -386,7 +380,7 @@ module.exports = {
                     });
                 },
                 cb => {
-                    const task = new Task(req.id, req.body.name, req.body.options,
+                    task = new Task(req.id, req.body.name, req.body.options,
                             req.body.webhook,
                             req.body.skipPostProcessing === 'true',
                             req.body.outputs,

@@ -109,6 +109,8 @@ const link = (source, destination, cb) => {
 
 module.exports = {
     EXTENSIONS,
+    accepted,
+    inside,
     precheck,
     link,
 

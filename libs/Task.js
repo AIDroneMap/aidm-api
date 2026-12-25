@@ -35,6 +35,7 @@ const utils = require('./utils');
 const { ZipArchive } = require('archiver');
 const glob = require('glob');
 const appRoot = require('./appRoot');
+const taskFolder = require('./taskFolder');
 
 const statusCodes = require('./statusCodes');
 
@@ -325,6 +326,9 @@ module.exports = class Task{
                         }
                     });
 
+                    // Without a path 7z would add the whole folder
+                    if (pathsToArchive.length === 0) return createZipArchiveLegacy(outputFilename, [])(done);
+
                     processRunner.sevenZip({
                         destination: zipFile,
                         pathsToArchive,
@@ -409,7 +413,8 @@ module.exports = class Task{
                         let pending = globs.length;
 
                         globs.forEach(pattern => {
-                            glob(pattern, (err, files) => {
+                            // A value is one path, in which only wildcards match
+                            glob(pattern, { nobrace: true, noext: true }, (err, files) => {
                                 if (err) finish(err);
                                 else{
                                     files.forEach(file => {
@@ -460,6 +465,15 @@ module.exports = class Task{
                     });
                 };
             }
+
+            const removeOtherEntries = (done) => {
+                taskFolder.remove(this.getProjectFolderPath(), config.imagesRoot, done);
+            };
+
+            // 7z would add to the archive of an earlier run
+            const removeArchive = (done) => {
+                fs.rm(this.getAssetsArchivePath('all.zip'), { force: true }, done);
+            };
 
             // All paths are relative to the project directory (./data/<uuid>/)
             let allPaths = ['odm_orthophoto/odm_orthophoto.tif',
@@ -525,6 +539,9 @@ module.exports = class Task{
                 tasks.push(runPostProcessingScript());
             }
 
+            // From here on the results are read: they hold files of the task only
+            tasks.push(removeOtherEntries, removeArchive);
+
             const taskOutputFile = path.join(this.getProjectFolderPath(), 'task_output.txt');
             tasks.push(saveTaskOutput(taskOutputFile));
 
@@ -560,35 +577,40 @@ module.exports = class Task{
             });
         };
 
-        if (this.status.code === statusCodes.QUEUED){
-            this.startTrackingProcessingTime();
-            this.dateStarted = new Date().getTime();
-            this.setStatus(statusCodes.RUNNING);
+        const failStart = err => {
+            this.setStatus(statusCodes.FAILED, {errorMessage: `Could not start process (${err.message})`});
+            finished(err);
+        };
 
+        const runEngine = () => {
             let runnerOptions = this.options.reduce((result, opt) => {
                 result[opt.name] = opt.value;
                 return result;
             }, {});
 
-            runnerOptions["project-path"] = fs.realpathSync(Directories.data);
+            try{
+                runnerOptions["project-path"] = fs.realpathSync(Directories.data);
 
-            if (this.gcpFiles.length > 0){
-                runnerOptions.gcp = fs.realpathSync(path.join(this.getGcpFolderPath(), this.gcpFiles[0]));
-            }
-            if (this.geoFiles.length > 0){
-                runnerOptions.geo = fs.realpathSync(path.join(this.getGcpFolderPath(), this.geoFiles[0]));
-            }
-            if (this.alignFiles.length > 0){
-                runnerOptions.align = fs.realpathSync(path.join(this.getGcpFolderPath(), this.alignFiles[0]));
-            }
-            if (this.imageGroupsFiles.length > 0){
-                runnerOptions["split-image-groups"] = fs.realpathSync(path.join(this.getGcpFolderPath(), this.imageGroupsFiles[0]));
+                if (this.gcpFiles.length > 0){
+                    runnerOptions.gcp = fs.realpathSync(path.join(this.getGcpFolderPath(), this.gcpFiles[0]));
+                }
+                if (this.geoFiles.length > 0){
+                    runnerOptions.geo = fs.realpathSync(path.join(this.getGcpFolderPath(), this.geoFiles[0]));
+                }
+                if (this.alignFiles.length > 0){
+                    runnerOptions.align = fs.realpathSync(path.join(this.getGcpFolderPath(), this.alignFiles[0]));
+                }
+                if (this.imageGroupsFiles.length > 0){
+                    runnerOptions["split-image-groups"] = fs.realpathSync(path.join(this.getGcpFolderPath(), this.imageGroupsFiles[0]));
+                }
+            }catch(err){
+                failStart(err);
+                return;
             }
 
             this.runningProcesses.push(odmRunner.run(runnerOptions, this.uuid, (err, code, signal) => {
                     if (err){
-                        this.setStatus(statusCodes.FAILED, {errorMessage: `Could not start process (${err.message})`});
-                        finished(err);
+                        failStart(err);
                     }else{
                         // Don't evaluate if we caused the process to exit via SIGINT?
                         if (this.status.code !== statusCodes.CANCELED){
@@ -632,6 +654,22 @@ module.exports = class Task{
                     });
                 })
             );
+        };
+
+        if (this.status.code === statusCodes.QUEUED){
+            this.startTrackingProcessingTime();
+            this.dateStarted = new Date().getTime();
+            this.setStatus(statusCodes.RUNNING);
+
+            // A task runs on its own files, also when it starts again
+            const run = this.currentRun = {};
+            taskFolder.find(this.getProjectFolderPath(), config.imagesRoot, (err, others) => {
+                if (this.currentRun !== run) return; // Canceled and started again meanwhile
+                if (this.status.code === statusCodes.CANCELED) finished();
+                else if (err) failStart(err);
+                else if (others.length > 0) failStart(new Error(`${others[0].name} is not a file of the task`));
+                else runEngine();
+            });
 
             return true;
         }else{
@@ -696,16 +734,21 @@ module.exports = class Task{
                              path.join(this.getProjectFolderPath(), 'images.json') :
                              path.join('tests', 'processing_results', 'images.json');
 
-        fs.readFile(imagesDbPath, 'utf8', (err, data) => {
-            if (err) callback(err);
-            else{
-                try{
-                    const json = JSON.parse(data);
-                    callback(null, json);
-                }catch(e){
-                    callback(e);
+        fs.lstat(imagesDbPath, (err, stats) => {
+            if (err) return callback(err);
+            if (!stats.isFile()) return callback(new Error(`${imagesDbPath} is not a file`));
+
+            fs.readFile(imagesDbPath, 'utf8', (err, data) => {
+                if (err) callback(err);
+                else{
+                    try{
+                        const json = JSON.parse(data);
+                        callback(null, json);
+                    }catch(e){
+                        callback(e);
+                    }
                 }
-            }
+            });
         });
     }
 

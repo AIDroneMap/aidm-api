@@ -49,9 +49,9 @@ test('fails with a clear error when neither unzip nor 7z is installed', () => {
 test('runs unzip when it is installed', () => {
     const ziputils = loadZiputils({ hasUnzip: true, has7z: true });
     const results = [];
-    ziputils.unzip('images.zip', 'out', (...args) => results.push(args), true);
+    ziputils.unzip('images.zip', 'out', (...args) => results.push(args));
 
-    expect(calls.unzip).toEqual([{ file: 'images.zip', destination: 'out', noDirectories: true }]);
+    expect(calls.unzip).toEqual([{ file: 'images.zip', destination: 'out' }]);
     expect(calls.sevenUnzip.length).toBe(0);
     expect(results).toEqual([[]]);
 });
@@ -61,7 +61,7 @@ test('runs 7z when only 7z is installed', () => {
     const results = [];
     ziputils.unzip('images.zip', 'out', (...args) => results.push(args));
 
-    expect(calls.sevenUnzip).toEqual([{ file: 'images.zip', destination: 'out', noDirectories: false }]);
+    expect(calls.sevenUnzip).toEqual([{ file: 'images.zip', destination: 'out' }]);
     expect(calls.unzip.length).toBe(0);
     expect(results).toEqual([[]]);
 });
@@ -70,9 +70,9 @@ test('runs 7z when only 7z is installed', () => {
 test('runs the bundled 7z before unzip', () => {
     const ziputils = loadZiputils({ hasUnzip: true, has7z: true, sevenZFirst: true });
     const results = [];
-    ziputils.unzip('images.zip', 'out', (...args) => results.push(args), true);
+    ziputils.unzip('images.zip', 'out', (...args) => results.push(args));
 
-    expect(calls.sevenUnzip).toEqual([{ file: 'images.zip', destination: 'out', noDirectories: true }]);
+    expect(calls.sevenUnzip).toEqual([{ file: 'images.zip', destination: 'out' }]);
     expect(calls.unzip.length).toBe(0);
     expect(results).toEqual([[]]);
 });
@@ -82,7 +82,7 @@ test('runs unzip when the bundled 7z does not start', () => {
     const results = [];
     ziputils.unzip('images.zip', 'out', (...args) => results.push(args));
 
-    expect(calls.unzip).toEqual([{ file: 'images.zip', destination: 'out', noDirectories: false }]);
+    expect(calls.unzip).toEqual([{ file: 'images.zip', destination: 'out' }]);
     expect(calls.sevenUnzip.length).toBe(0);
     expect(results).toEqual([[]]);
 });

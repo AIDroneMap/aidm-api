@@ -196,12 +196,13 @@ module.exports = {
                 if (!fs.existsSync(fullPath)) return;
     
                 if (fs.lstatSync(fullPath).isDirectory()){
-                    let globPaths = glob.sync(`${p}/**`, { cwd: srcFolder, nodir: true, nosort: true });
+                    // The folder is the cwd and not part of the pattern, because its name may hold a wildcard
+                    let globPaths = glob.sync("**", { cwd: fullPath, nodir: true, nosort: true });
     
                     globPaths.forEach(gp => {
                         uploadList.push({
-                            src: path.join(srcFolder, gp),
-                            dest: path.join(dstFolder, gp),
+                            src: path.join(fullPath, gp),
+                            dest: path.join(dstFolder, p, gp),
                             retries: 0
                         });
                     });

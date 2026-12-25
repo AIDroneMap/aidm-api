@@ -28,7 +28,8 @@ module.exports = {
     parseUnsafePathsList: function(paths){
         // Parse a list (or a JSON encoded string representing a list)
         // of paths and remove all traversals (., ..) and guarantee
-        // that the paths are relative
+        // that the paths are relative. A value that is not such a path,
+        // or that starts with "-" or "@", is left out.
 
         if (typeof paths === "string"){
             try{
@@ -42,10 +43,13 @@ module.exports = {
             return [];
         }
         
-        return paths.map(p => {
+        const accepted = p => !/^[-@]/.test(p) && !p.includes('\0') &&
+            !(process.platform === "win32" && p.includes(':'));
+
+        return paths.filter(p => typeof p === "string" && accepted(p)).map(p => {
             const safeSuffix = path.normalize(p).replace(/^(\.\.(\/|\\|$))+/, '');
             return path.join('./', safeSuffix);
-        });
+        }).filter(accepted); // "./-name" reads "-name" by now
     },
 
     clone: function(json){

@@ -240,7 +240,7 @@ _required_|Valid range of values (for example, "positive integer" or "float &gt;
 |*help* +
 _required_|Description of what this option does|string
 |*name* +
-_required_|Command line option (exactly as it is passed to the ODM process, minus the leading '–')|string
+_required_|Command line option (exactly as it is passed to the ODM process, minus the leading '--')|string
 |*type* +
 _required_|Datatype of the value of this option|enum (int, float, string, bool)
 |*value* +
@@ -342,7 +342,7 @@ _optional_|Token required for authentication (when authentication is required).|
 |*FormData*|*dateCreated* +
 _optional_|An optional timestamp overriding the default creation date of the task.|integer|
 |*FormData*|*images* +
-_optional_|Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory with its contents.|file|
+_optional_|Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest.|file|
 |*FormData*|*imagesPath* +
 _optional_|Path of a folder on this node to create the task from, without uploading the images. It needs the node to run with --images_root, and the folder must lie inside that root (GET /info then returns imagesPath). Every file at the top level of the folder with an image or video extension the engine accepts (.jpg .jpeg .png .tif .tiff .bmp .raw .dng .nef .jxl .mp4 .mov .lrv .ts, in any case) is linked into the task: a hard link, or an absolute symbolic link when a hard link cannot be made. Subfolders are not read, and nothing in the folder is written or removed. Removing the task removes the links only. Cannot be combined with zipurl. Files uploaded with the task, such as a GCP file, are added as usual. A refused folder fails the request with one of these errors: "imagesPath is not enabled on this node. Start the node with --images_root to enable it.", "imagesPath is outside the images root.", "Cannot read imagesPath: <reason>.", "Cannot read the images root: <reason>.", "imagesPath holds no supported image or video file.", "imagesPath and zipurl cannot both be set.", "Cannot link <file> into the task: <reason>."|string|
 |*FormData*|*name* +
@@ -350,13 +350,13 @@ _optional_|An optional name to be associated with the task|string|
 |*FormData*|*options* +
 _optional_|Serialized JSON string of the options to use for processing, as an array of the format: [{name: option1, value: value1}, {name: option2, value: value2}, …]. For example, [{"name":"cmvs-maxImages","value":"500"},{"name":"time","value":true}]. For a list of all options, call /options|string|
 |*FormData*|*outputs* +
-_optional_|An optional serialized JSON string of paths relative to the project directory that should be included in the all.zip result file, overriding the default behavior.|string|
+_optional_|An optional serialized JSON string of paths relative to the project directory that should be included in the all.zip result file, overriding the default behavior. Each value is a string with a relative path in the task folder. A value of another type, or one that starts with - or @, is left out.|string|
 |*FormData*|*skipPostProcessing* +
 _optional_|When set, skips generation of point cloud tiles.|boolean|
 |*FormData*|*webhook* +
 _optional_|Optional URL to call when processing has ended (either successfully or unsuccessfully).|string|
 |*FormData*|*zipurl* +
-_optional_|URL of the zip file containing the images to process, plus an optional GEO file and/or an optional GCP file. If included, the GCP file should have .txt extension|string|
+_optional_|URL of the zip file containing the images to process, plus an optional GEO file and/or an optional GCP file. If included, the GCP file should have .txt extension. The regular files of the archive are taken and any other kind of entry is left out|string|
 |===
 
 
@@ -459,7 +459,7 @@ _optional_|An optional name to be associated with the task|string|
 |*FormData*|*options* +
 _optional_|Serialized JSON string of the options to use for processing, as an array of the format: [{name: option1, value: value1}, {name: option2, value: value2}, …]. For example, [{"name":"cmvs-maxImages","value":"500"},{"name":"time","value":true}]. For a list of all options, call /options|string|
 |*FormData*|*outputs* +
-_optional_|An optional serialized JSON string of paths relative to the project directory that should be included in the all.zip result file, overriding the default behavior.|string|
+_optional_|An optional serialized JSON string of paths relative to the project directory that should be included in the all.zip result file, overriding the default behavior. Each value is a string with a relative path in the task folder. A value of another type, or one that starts with - or @, is left out.|string|
 |*FormData*|*skipPostProcessing* +
 _optional_|When set, skips generation of point cloud tiles.|boolean|
 |*FormData*|*webhook* +
@@ -509,7 +509,7 @@ _required_|UUID of the task|string|
 |*Query*|*token* +
 _optional_|Token required for authentication (when authentication is required).|string|
 |*FormData*|*images* +
-_required_|Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory with its contents.|file|
+_required_|Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest.|file|
 |===
 
 
