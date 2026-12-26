@@ -3,7 +3,7 @@
 // here, because test mode returns the sample results and not the task folder.
 // Each case runs twice: with unzip and no 7z, where the API packs all.zip
 // itself, and with 7z alone, which then unpacks and packs.
-const { test, expect, describe, beforeAll, afterAll } = require('bun:test');
+const { test, expect, describe, beforeAll, beforeEach, afterAll, afterEach } = require('bun:test');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -165,14 +165,14 @@ fs.lstatSync = (file, ...args) => {
 
 // While the file "hold" is in the folder of the API, a build of all.zip stops with a part of
 // the archive written and makes the file "held". It goes on when "hold" is gone, or fails at
-// once when "hold" says so. HOLD does it for the archiver, inside the API, and hold7z for 7z,
-// which ends when its API is gone.
+// once when "hold" says so. A build that starts while "held" is there does not stop.
+// HOLD does it for the archiver, inside the API, and hold7z for 7z, which ends when its API is gone.
 const HOLD = `
 const fs = require('fs');
 const createWriteStream = fs.createWriteStream;
 fs.createWriteStream = (file, ...args) => {
     const stream = createWriteStream(file, ...args);
-    if (String(file).endsWith('all.zip') && fs.existsSync('hold')) {
+    if (String(file).endsWith('all.zip') && fs.existsSync('hold') && !fs.existsSync('held')) {
         const end = stream.end;
         stream.end = (...data) => {
             const fails = fs.readFileSync('hold', 'utf8') === 'fail';
@@ -191,7 +191,7 @@ fs.createWriteStream = (file, ...args) => {
 `;
 const hold7z = file => `#!/bin/sh
 PATH=/usr/bin:/bin
-if [ "$1" = a ] && [ -e ../../hold ]; then
+if [ "$1" = a ] && [ -e ../../hold ] && [ ! -e ../../held ]; then
     echo part > all.zip
     grep -q fail ../../hold && result=2
     touch ../../held
@@ -232,8 +232,8 @@ async function startApi(toolPath, flags = [], { runtimeFlags = [], cwd, attempts
     throw new Error('API did not start');
 }
 
-// Creates a task, waits for its end and returns its info, output and folder
-async function runTask(api, fields, files = [], status = 40) {
+// Creates a task and returns its uuid and folder
+async function createTask(api, fields, files = []) {
     const form = new FormData();
     for (const [name, value] of Object.entries({ skipPostProcessing: 'true', ...fields })) {
         form.append(name, typeof value === 'string' ? value : JSON.stringify(value));
@@ -241,7 +241,13 @@ async function runTask(api, fields, files = [], status = 40) {
     files.forEach(f => form.append('images', new Blob([f.data]), f.name));
     const created = await (await fetch(api.url + '/task/new', { method: 'POST', body: form })).json();
     expect(created.error).toBeUndefined();
-    return { uuid: created.uuid, folder: path.join(api.cwd, 'data', created.uuid), ...await finish(api, created.uuid, status) };
+    return { uuid: created.uuid, folder: path.join(api.cwd, 'data', created.uuid) };
+}
+
+// Creates a task, waits for its end and returns its info, output and folder
+async function runTask(api, fields, files = [], status = 40) {
+    const task = await createTask(api, fields, files);
+    return { ...task, ...await finish(api, task.uuid, status) };
 }
 
 async function finish(api, uuid, status, message = status === 30) {
@@ -270,6 +276,11 @@ async function restart(api, uuid, ...expected) {
     });
     expect(await res.json()).toEqual({ success: true });
     if (expected.length > 0) return finish(api, uuid, ...expected);
+}
+
+async function cancel(api, uuid) {
+    const res = await fetch(api.url + '/task/cancel', { method: 'POST', body: new URLSearchParams({ uuid }) });
+    expect(await res.json()).toEqual({ success: true });
 }
 
 const download = (api, uuid) => fetch(`${api.url}/task/${uuid}/download/all.zip`);
@@ -761,8 +772,7 @@ describe.each(tools)('%s', (label, toolPath) => {
             steps('second');
             await restart(node, other.uuid);
             await until(() => fs.readFileSync(path.join(other.folder, 'run.txt'), 'utf8') === 'second\n');
-            const canceled = await fetch(node.url + '/task/cancel', { method: 'POST', body: new URLSearchParams({ uuid: other.uuid }) });
-            expect(await canceled.json()).toEqual({ success: true });
+            await cancel(node, other.uuid);
             await finish(node, other.uuid, 50);
             expect(await results(node, other.uuid)).toEqual(ofRun('first'));
         });
@@ -824,6 +834,210 @@ describe.each(tools)('%s', (label, toolPath) => {
             await finish(node, task.uuid, 40);
             expect(await results(node, task.uuid)).toEqual(ofRun('six'));
         }, 30000);
+    });
+
+    describe('a run that goes on after its cancel, while the task runs again', () => {
+        const stored = {};
+        let hooks = [];
+        let holdUpload = false; // The next upload of all.zip waits for release
+        let release = null;
+        let url, lateBin, options, node;
+
+        beforeAll(async () => {
+            const server = http.createServer((req, res) => {
+                const chunks = [];
+                req.on('data', chunk => chunks.push(chunk));
+                req.on('end', async () => {
+                    const key = req.url.split('?')[0];
+                    const data = Buffer.concat(chunks);
+                    if (holdUpload && key.endsWith('/all.zip')) {
+                        holdUpload = false;
+                        await new Promise(resolve => { release = resolve; });
+                    }
+                    if (key === '/hook') hooks.push(JSON.parse(data.toString()));
+                    else stored[key] = data;
+                    res.setHeader('ETag', '"1"');
+                    res.end();
+                });
+            });
+            await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+            cleanups.push(() => server.close());
+            url = 'http://127.0.0.1:' + server.address().port;
+
+            const preload = path.join(work, label + ' late.js');
+            fs.writeFileSync(preload, HOLD);
+            options = { runtimeFlags: ['--preload', preload] };
+            lateBin = bin;
+            if (with7z) {
+                lateBin = makePath('7z-late', { python3: Bun.which('python3'), ps: Bun.which('ps') });
+                fs.writeFileSync(path.join(lateBin, '7z'), hold7z(sevenZip), { mode: 0o755 });
+            }
+        });
+
+        // Each test has its own API, which runs one task at a time, uploads to S3 and calls a webhook
+        beforeEach(async () => {
+            hooks = [];
+            node = await startApi(lateBin, ['--parallel_queue_processing', '1', '--webhook', url + '/hook', '--s3_endpoint', url,
+                '--s3_bucket', 'bucket', '--s3_force_path_style', '--s3_access_key', 'fake-for-tests-1', '--s3_secret_key', 'fake-for-tests-2'], options);
+
+            // The engine takes the name of its run from the file "next" and ignores the signal of a
+            // cancel. It ends when the file "end-<name>" is there, with the exit code in it.
+            fs.writeFileSync(path.join(node.engine, 'steps.sh'), [
+                'trap "" TERM', 'run=$(cat "$engine/next")', 'echo "$run" > run.txt', 'echo "run $run starts"',
+                'echo $$ > "$engine/pid.tmp"', 'mv "$engine/pid.tmp" "$engine/pid-$run"',
+                'while [ ! -e "$engine/end-$run" ]; do kill -0 $PPID || exit 1; sleep 0.05; done',
+                'echo "run $run ends"', 'exit $(cat "$engine/end-$run")'
+            ].join('\n'));
+        }, 30000);
+
+        afterEach(() => node.child.kill('SIGKILL'));
+
+        const file = name => path.join(node.engine, name);
+        const next = run => fs.writeFileSync(file('next'), run);
+        const started = run => until(() => fs.existsSync(file('pid-' + run)));
+        const create = () => createTask(node, { outputs: ['run.txt'] }, [photo]);
+        const look = async task => (await fetch(`${node.url}/task/${task.uuid}/info?with_output=0`)).json();
+        // A new task has the status of a running one until it is in the queue
+        const queued = task => until(async () => (await look(task)).status.code === 10);
+
+        // Ends the engine of a run and waits until its process is gone
+        const end = async (run, code = 0) => {
+            const pid = fs.readFileSync(file('pid-' + run), 'utf8').trim();
+            fs.writeFileSync(file('end.tmp'), String(code));
+            fs.renameSync(file('end.tmp'), file('end-' + run));
+            await until(() => !fs.existsSync('/proc/' + pid));
+        };
+
+        // The task keeps this status, and its output has the lines of these engine runs only
+        const stays = async (task, code, lines) => {
+            for (let i = 0; i < 20; i++) {
+                const info = await look(task);
+                expect(info.status).toEqual({ code });
+                expect(info.output.filter(line => /^run |^Compressing|^Done/.test(line))).toEqual(lines);
+                expect(info.progress).toBeLessThan(90);
+                await Bun.sleep(20);
+            }
+        };
+
+        // The task completes with the results of this run, and the webhook hears of it once
+        const completes = async (task, run) => {
+            const { info, output } = await finish(node, task.uuid, 40);
+            expect(info.progress).toBe(100);
+            expect(output.filter(line => /^run |^Compressing|^Done/.test(line)))
+                .toEqual([`run ${run} starts`, `run ${run} ends`, 'Compressing all.zip\n', 'Done uploading to S3!']);
+            expect(await results(node, task.uuid)).toEqual({ 'run.txt': run + '\n' });
+            expect(readZip(stored[`/bucket/${task.uuid}/all.zip`])).toEqual({ 'run.txt': run + '\n' });
+            const ofTask = () => hooks.filter(hook => hook.uuid === task.uuid).map(hook => hook.status.code);
+            await until(() => ofTask().length > 0);
+            expect(ofTask()).toEqual([40]);
+        };
+
+        test.each([0, 1])('ends its engine with code %d and changes nothing', async code => {
+            next('old');
+            const task = await create();
+            await started('old');
+            await cancel(node, task.uuid);
+            next('new');
+            await restart(node, task.uuid);
+            await started('new');
+            const second = await create();
+            await queued(second);
+
+            await end('old', code);
+            await stays(task, 20, ['run new starts']);
+            await stays(second, 10, []);
+
+            next('second');
+            await end('new');
+            await completes(task, 'new');
+            await started('second');
+            await end('second');
+            await completes(second, 'second');
+        }, 30000);
+
+        test.each([0, 1])('ends its engine with code %d while the task waits in the queue', async code => {
+            next('old');
+            const task = await create();
+            await started('old');
+            const second = await create();
+            await queued(second);
+
+            // The cancel gives the place in the queue to the second task
+            next('second');
+            await cancel(node, task.uuid);
+            await started('second');
+            await restart(node, task.uuid);
+            await end('old', code);
+            await stays(task, 10, []);
+            await stays(second, 20, ['run second starts']);
+
+            next('new');
+            await end('second');
+            await completes(second, 'second');
+            await started('new');
+            await end('new');
+            await completes(task, 'new');
+        }, 30000);
+
+        test.each([
+            ['before the engine of the new run ends', false],
+            ['after the engine of the new run ends', true]
+        ])('ends its build of all.zip %s and changes nothing', async (when, overtaken) => {
+            const hold = path.join(node.cwd, 'hold');
+            fs.writeFileSync(hold, 'wait');
+            next('old');
+            const task = await create();
+            await started('old');
+            await end('old');
+            await until(() => fs.existsSync(path.join(node.cwd, 'held')));
+            await cancel(node, task.uuid);
+            next('new');
+            await restart(node, task.uuid);
+            await started('new');
+
+            if (overtaken) {
+                // The new run does not build its archive beside the old build
+                await end('new');
+                await stays(task, 20, ['run new starts', 'run new ends']);
+                fs.unlinkSync(hold);
+            } else {
+                fs.unlinkSync(hold);
+                await stays(task, 20, ['run new starts']);
+                expect(await (await download(node, task.uuid)).json()).toEqual({ error: 'Asset not ready' });
+                await end('new');
+            }
+            await completes(task, 'new');
+        }, 30000);
+
+        test('ends its upload to S3 and changes nothing', async () => {
+            release = null;
+            holdUpload = true;
+            next('old');
+            const task = await create();
+            await started('old');
+            await end('old');
+            await until(() => release);
+            await cancel(node, task.uuid);
+            next('new');
+            await restart(node, task.uuid);
+            await started('new');
+            await end('new');
+            await stays(task, 20, ['run new starts', 'run new ends']);
+            release();
+            await completes(task, 'new');
+        }, 30000);
+
+        test('ends as a canceled run when the task does not run again', async () => {
+            next('old');
+            const task = await create();
+            await started('old');
+            await cancel(node, task.uuid);
+            await end('old');
+            await until(() => hooks.length > 0);
+            expect(hooks.map(hook => [hook.uuid, hook.status.code])).toEqual([[task.uuid, 50]]);
+            const { output } = await finish(node, task.uuid, 50);
+            expect(output.filter(line => line.startsWith('run '))).toEqual(['run old starts', 'run old ends']);
+        });
     });
 
     test('a download that ends early leaves no file open', async () => {
