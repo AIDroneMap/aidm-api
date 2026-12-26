@@ -50,8 +50,9 @@ test('a mismatched sum leaves no downloaded archive or temporary file', () => {
     expect(fs.readdirSync(dest)).toEqual([]);
 });
 
-test('the current pin reports that no native archive exists without downloading', () => {
-    const r = run('windows-x64', path.join(__dirname, '../../scripts/engine-sha256sums.txt'));
+test('a pin without archives reports that no native archive exists without downloading', () => {
+    fs.writeFileSync(sums, 'version 0.3.0\n');
+    const r = run();
     expect(r.code).toBe(1);
     expect(r.err).toContain('has no native archive');
     expect(fs.existsSync(dest)).toBe(false);
