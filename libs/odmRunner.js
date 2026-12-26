@@ -24,6 +24,7 @@ let { spawn, spawnSync } = require('child_process');
 let appRoot = require('./appRoot');
 let config = require('../config.js');
 let logger = require('./logger');
+let EngineProcess = require('./EngineProcess');
 let utils = require('./utils');
 
 // Returns the engine folder, config.odx_path, as an absolute path. A relative
@@ -59,6 +60,8 @@ function loadWin32Env(engine, env){
 }
 
 module.exports = {
+    // Starts the engine and returns its EngineProcess, or undefined when no process
+    // starts. done gets the end of the first process, which others may outlive.
     run: function(options, projectName, done, outputReceived){
         assert(projectName !== undefined, "projectName must be specified");
         assert(options["project-path"] !== undefined, "project-path must be defined");
@@ -125,7 +128,9 @@ module.exports = {
                 return;
             }
         }
-        let childProcess = spawn(command, args, {cwd: engine, env});
+        // Windows has no way to read the environment of another process
+        const mark = windows ? null : EngineProcess.newMark();
+        let childProcess = spawn(command, args, {cwd: engine, env: Object.assign(env, mark)});
 
         childProcess
             .on('exit', (code, signal) => done(null, code, signal))
@@ -134,7 +139,7 @@ module.exports = {
         childProcess.stdout.on('data', chunk => outputReceived(chunk.toString()));
         childProcess.stderr.on('data', chunk => outputReceived(chunk.toString()));
 
-        return childProcess;
+        return new EngineProcess(childProcess, mark, logger);
     },
     
     getVersion: function(done){

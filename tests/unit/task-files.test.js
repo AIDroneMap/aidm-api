@@ -189,6 +189,18 @@ fs.createWriteStream = (file, ...args) => {
     return stream;
 };
 `;
+// Writes the pid of every process that the API signals to the file "signals"
+const SIGNALS = `
+const { appendFileSync } = require('fs');
+const kill = process.kill;
+process.kill = (pid, ...args) => {
+    appendFileSync('signals', pid + '\\n');
+    return kill.call(process, pid, ...args);
+};
+`;
+// Shortens the limits for the end of an engine
+const LIMITS = { silence: 1500, total: 5000, forced: 500 };
+const SHORT = `Object.assign(require(${JSON.stringify(path.join(appDir, 'libs', 'EngineProcess.js'))}).limits, ${JSON.stringify(LIMITS)});`;
 const hold7z = file => `#!/bin/sh
 PATH=/usr/bin:/bin
 if [ "$1" = a ] && [ -e ../../hold ] && [ ! -e ../../held ]; then
@@ -865,7 +877,7 @@ describe.each(tools)('%s', (label, toolPath) => {
             url = 'http://127.0.0.1:' + server.address().port;
 
             const preload = path.join(work, label + ' late.js');
-            fs.writeFileSync(preload, HOLD);
+            fs.writeFileSync(preload, HOLD + SIGNALS);
             options = { runtimeFlags: ['--preload', preload] };
             lateBin = bin;
             if (with7z) {
@@ -881,19 +893,39 @@ describe.each(tools)('%s', (label, toolPath) => {
                 '--s3_bucket', 'bucket', '--s3_force_path_style', '--s3_access_key', 'fake-for-tests-1', '--s3_secret_key', 'fake-for-tests-2'], options);
 
             // The engine takes the name of its run from the file "next" and ignores the signal of a
-            // cancel. It ends when the file "end-<name>" is there, with the exit code in it.
-            fs.writeFileSync(path.join(node.engine, 'steps.sh'), [
-                'trap "" TERM', 'run=$(cat "$engine/next")', 'echo "$run" > run.txt', 'echo "run $run starts"',
+            // cancel. It ends when the file "end-<name>" is there, with the exit code in it, or when
+            // the API is gone. While the file "talk" is there, it prints.
+            fs.writeFileSync(file('work.sh'), [
+                'PATH=/usr/bin:/bin', 'trap "" TERM', 'echo "run $run starts"',
                 'echo $$ > "$engine/pid.tmp"', 'mv "$engine/pid.tmp" "$engine/pid-$run"',
-                'while [ ! -e "$engine/end-$run" ]; do kill -0 $PPID || exit 1; sleep 0.05; done',
+                'while [ ! -e "$engine/end-$run" ]; do',
+                '    kill -0 $api || exit 1', '    [ -e "$engine/talk" ] && echo "run $run works"', '    sleep 0.05',
+                'done',
                 'echo "run $run ends"', 'exit $(cat "$engine/end-$run")'
             ].join('\n'));
+            engineRuns('. "$engine/work.sh"');
         }, 30000);
 
-        afterEach(() => node.child.kill('SIGKILL'));
+        // No process of a test outlives it
+        afterEach(async () => {
+            node.child.kill('SIGKILL');
+            await node.child.exited;
+            const pids = fs.readdirSync(node.engine).filter(name => name.startsWith('pid-')).map(name => name.slice(4));
+            await until(() => !pids.some(alive));
+        });
 
         const file = name => path.join(node.engine, name);
+        const engineRuns = command => fs.writeFileSync(file('steps.sh'),
+            ['run=$(cat "$engine/next")', 'api=$PPID', 'echo "$run" > run.txt', command].join('\n'));
+        // The shell of the engine ends at the signal. The work goes on in a session of its own and holds the output.
+        const outlives = 'export run api engine; setsid /bin/sh "$engine/work.sh" & wait';
+        // The same, without the environment of the engine
+        const escapes = 'setsid env -i run="$run" api=$api engine="$engine" /bin/sh "$engine/work.sh" & wait';
         const next = run => fs.writeFileSync(file('next'), run);
+        const pidOf = run => fs.readFileSync(file('pid-' + run), 'utf8').trim();
+        const alive = run => fs.existsSync('/proc/' + pidOf(run));
+        const waits = 'Waiting for the engine of the last run to end\n';
+        const codes = task => hooks.filter(hook => hook.uuid === task.uuid).map(hook => hook.status.code);
         const started = run => until(() => fs.existsSync(file('pid-' + run)));
         const create = () => createTask(node, { outputs: ['run.txt'] }, [photo]);
         const look = async task => (await fetch(`${node.url}/task/${task.uuid}/info?with_output=0`)).json();
@@ -902,10 +934,9 @@ describe.each(tools)('%s', (label, toolPath) => {
 
         // Ends the engine of a run and waits until its process is gone
         const end = async (run, code = 0) => {
-            const pid = fs.readFileSync(file('pid-' + run), 'utf8').trim();
             fs.writeFileSync(file('end.tmp'), String(code));
             fs.renameSync(file('end.tmp'), file('end-' + run));
-            await until(() => !fs.existsSync('/proc/' + pid));
+            await until(() => !alive(run));
         };
 
         // The task keeps this status, and its output has the lines of these engine runs only
@@ -913,23 +944,23 @@ describe.each(tools)('%s', (label, toolPath) => {
             for (let i = 0; i < 20; i++) {
                 const info = await look(task);
                 expect(info.status).toEqual({ code });
-                expect(info.output.filter(line => /^run |^Compressing|^Done/.test(line))).toEqual(lines);
-                expect(info.progress).toBeLessThan(90);
+                expect(info.output.filter(line => /^run |^Waiting|^Compressing|^Done/.test(line))).toEqual(lines);
+                if (code !== 50) expect(info.progress).toBeLessThan(90);
                 await Bun.sleep(20);
             }
         };
 
-        // The task completes with the results of this run, and the webhook hears of it once
-        const completes = async (task, run) => {
+        // The task completes with the results of this run, and the webhook hears of it once.
+        // before has the lines and the codes that come first
+        const completes = async (task, run, before = { lines: [], codes: [] }) => {
             const { info, output } = await finish(node, task.uuid, 40);
             expect(info.progress).toBe(100);
-            expect(output.filter(line => /^run |^Compressing|^Done/.test(line)))
-                .toEqual([`run ${run} starts`, `run ${run} ends`, 'Compressing all.zip\n', 'Done uploading to S3!']);
+            expect(output.filter(line => /^run |^Waiting|^Compressing|^Done/.test(line)))
+                .toEqual([...before.lines, `run ${run} starts`, `run ${run} ends`, 'Compressing all.zip\n', 'Done uploading to S3!']);
             expect(await results(node, task.uuid)).toEqual({ 'run.txt': run + '\n' });
             expect(readZip(stored[`/bucket/${task.uuid}/all.zip`])).toEqual({ 'run.txt': run + '\n' });
-            const ofTask = () => hooks.filter(hook => hook.uuid === task.uuid).map(hook => hook.status.code);
-            await until(() => ofTask().length > 0);
-            expect(ofTask()).toEqual([40]);
+            await until(() => codes(task).length > before.codes.length);
+            expect(codes(task)).toEqual([...before.codes, 40]);
         };
 
         test.each([0, 1])('ends its engine with code %d and changes nothing', async code => {
@@ -939,17 +970,21 @@ describe.each(tools)('%s', (label, toolPath) => {
             await cancel(node, task.uuid);
             next('new');
             await restart(node, task.uuid);
-            await started('new');
             const second = await create();
             await queued(second);
 
+            // The new engine does not start beside the old one
+            await stays(task, 20, [waits]);
+            expect(fs.existsSync(file('pid-new'))).toBe(false);
+
             await end('old', code);
-            await stays(task, 20, ['run new starts']);
+            await started('new');
+            await stays(task, 20, [waits, 'run new starts']);
             await stays(second, 10, []);
 
             next('second');
             await end('new');
-            await completes(task, 'new');
+            await completes(task, 'new', { lines: [waits], codes: [] });
             await started('second');
             await end('second');
             await completes(second, 'second');
@@ -1037,6 +1072,152 @@ describe.each(tools)('%s', (label, toolPath) => {
             expect(hooks.map(hook => [hook.uuid, hook.status.code])).toEqual([[task.uuid, 50]]);
             const { output } = await finish(node, task.uuid, 50);
             expect(output.filter(line => line.startsWith('run '))).toEqual(['run old starts', 'run old ends']);
+        });
+
+        // Starts a task, cancels it and starts it again
+        const again = async () => {
+            next('old');
+            const task = await create();
+            await started('old');
+            await cancel(node, task.uuid);
+            next('new');
+            await restart(node, task.uuid);
+            return task;
+        };
+
+        test('holds the new engine back while a process outlives the shell of the engine', async () => {
+            engineRuns('echo $$ > "$engine/pid-shell-$run"; ' + outlives);
+            const task = await again();
+            await until(() => !alive('shell-old'));
+            await stays(task, 20, [waits]);
+            expect(alive('old')).toBe(true);
+            expect(fs.existsSync(file('pid-new'))).toBe(false);
+
+            await end('old');
+            await started('new');
+            await end('new');
+            await completes(task, 'new', { lines: [waits], codes: [] });
+        }, 30000);
+
+        test('starts no engine when the new run is canceled while it waits', async () => {
+            const task = await again();
+            await stays(task, 20, [waits]);
+            await cancel(node, task.uuid);
+            await end('old');
+            await until(() => codes(task).length > 0);
+            await stays(task, 50, [waits]);
+            expect(codes(task)).toEqual([50]);
+            expect(fs.existsSync(file('pid-new'))).toBe(false);
+        }, 30000);
+
+        test('gets the signal of its cancel only while it runs', async () => {
+            next('one');
+            const task = await create();
+            await started('one');
+            await end('one');
+            await finish(node, task.uuid, 40);
+            next('two');
+            await restart(node, task.uuid);
+            await started('two');
+            await cancel(node, task.uuid);
+
+            const signaled = () => {
+                try { return fs.readFileSync(path.join(node.cwd, 'signals'), 'utf8').split('\n'); } catch (e) { return []; }
+            };
+            await until(() => signaled().includes(pidOf('two')));
+            await end('two');
+            expect(signaled()).not.toContain(pidOf('one'));
+        }, 30000);
+
+        // These do not depend on the tool that packs all.zip
+        if (!with7z) describe('and does not end', () => {
+            let normal;
+            beforeAll(() => {
+                normal = options;
+                const preload = path.join(work, 'short limits.js');
+                fs.writeFileSync(preload, SHORT);
+                options = { runtimeFlags: [...options.runtimeFlags, '--preload', preload] };
+            });
+            afterAll(() => { options = normal; });
+
+            test.each([
+                ['ignores the signal', '. "$engine/work.sh"'],
+                ['outlives its shell', outlives]
+            ])('is ended by force when it %s', async (what, command) => {
+                engineRuns(command);
+                const before = performance.now();
+                const task = await again();
+                await started('new');
+                expect(alive('old')).toBe(false);
+                expect(performance.now() - before).toBeGreaterThan(LIMITS.silence);
+                await end('new');
+                await completes(task, 'new', { lines: [waits], codes: [] });
+            }, 30000);
+
+            test('is ended by force later when it goes on printing', async () => {
+                fs.writeFileSync(file('talk'), '');
+                next('old');
+                const task = await create();
+                await started('old');
+                const before = performance.now();
+                await cancel(node, task.uuid);
+                next('new');
+                await restart(node, task.uuid);
+                await started('new');
+                expect(alive('old')).toBe(false);
+                expect(performance.now() - before).toBeGreaterThan(LIMITS.total);
+                fs.unlinkSync(file('talk'));
+                await end('new');
+                const { output } = await finish(node, task.uuid, 40);
+                expect(output.filter(line => line.startsWith('run old'))).toEqual([]);
+            }, 30000);
+
+            test('is ended by force when the task does not run again', async () => {
+                next('old');
+                const task = await create();
+                await started('old');
+                await cancel(node, task.uuid);
+                await until(() => !alive('old'));
+                await until(() => codes(task).length > 0);
+                expect(codes(task)).toEqual([50]);
+                await finish(node, task.uuid, 50);
+            }, 30000);
+
+            test('is ended by force when the task is removed', async () => {
+                const task = await again();
+                await stays(task, 20, [waits]);
+                const res = await fetch(node.url + '/task/remove', { method: 'POST', body: new URLSearchParams({ uuid: task.uuid }) });
+                expect(await res.json()).toEqual({ success: true });
+                expect(fs.existsSync(task.folder)).toBe(false);
+                await until(() => !alive('old'));
+                await until(() => codes(task).length > 0);
+                expect(fs.existsSync(file('pid-new'))).toBe(false);
+                expect(fs.existsSync(task.folder)).toBe(false);
+                expect((await look(task)).error).toEqual(expect.any(String));
+
+                // The place in the queue is free
+                next('other');
+                const other = await create();
+                await started('other');
+                await end('other');
+                await completes(other, 'other');
+            }, 30000);
+
+            test('fails the new run when it is still there after that, until it has ended', async () => {
+                engineRuns(escapes);
+                const task = await again();
+                const { info } = await finish(node, task.uuid, 30);
+                expect(info.status.errorMessage).toBe('Could not start process (the engine of the last run does not end)');
+                expect(alive('old')).toBe(true); // Without the mark it could be any program
+                expect(fs.existsSync(file('pid-new'))).toBe(false);
+
+                await restart(node, task.uuid);
+                await stays(task, 20, [waits]);
+                await end('old');
+                await started('new');
+                await end('new');
+                await completes(task, 'new', { lines: [waits], codes: [30] });
+            }, 30000);
         });
     });
 

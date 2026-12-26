@@ -55,7 +55,8 @@ module.exports = class Task{
         this.alignFiles = [];
         this.imageGroupsFiles = [];
         this.output = [];
-        this.runningProcesses = [];
+        this.runningProcesses = []; // Steps after the engine that a cancel ends
+        this.engine = null; // The EngineProcess of the last run that started one
         this.webhook = webhook;
         this.skipPostProcessing = skipPostProcessing;
         this.outputs = utils.parseUnsafePathsList(outputs);
@@ -285,15 +286,9 @@ module.exports = class Task{
             this.setStatus(statusCodes.CANCELED);
 
             if (wasRunning){
-                this.runningProcesses.forEach(proc => {
-                    // TODO: this does NOT guarantee that
-                    // the process will immediately terminate.
-                    // For eaxmple in the case of the ODM process, the process will continue running for a while
-                    // This might need to be fixed on ODM's end.
-
-                    // During testing, proc is undefined
-                    if (proc) kill(proc.pid);
-                });
+                // The engine goes on for a while, until it has ended or is ended by force
+                if (this.engine) this.engine.stop();
+                this.runningProcesses.forEach(proc => kill(proc.pid));
                 this.runningProcesses = [];
             }
 
@@ -453,19 +448,20 @@ module.exports = class Task{
 
             const runPostProcessingScript = () => {
                 return (done) => {
-                    this.runningProcesses.push(
-                        processRunner.runPostProcessingScript({
-                            projectFolderPath: this.getProjectFolderPath()
-                        }, (err, code, _) => {
-                            if (err) done(err);
-                            else{
-                                if (code === 0){
-                                    updateProgress(93);
-                                    done();
-                                }else done(new Error(`Postprocessing failed (${code})`));
-                            }
-                        }, addOutput)
-                    );
+                    let script; // In test mode the step ends before the call returns, and no process starts
+                    script = processRunner.runPostProcessingScript({
+                        projectFolderPath: this.getProjectFolderPath()
+                    }, (err, code, _) => {
+                        this.runningProcesses = this.runningProcesses.filter(proc => proc !== script);
+                        if (err) done(err);
+                        else{
+                            if (code === 0){
+                                updateProgress(93);
+                                done();
+                            }else done(new Error(`Postprocessing failed (${code})`));
+                        }
+                    }, addOutput);
+                    if (script) this.runningProcesses.push(script);
                 };
             };
 
@@ -644,7 +640,7 @@ module.exports = class Task{
                 return;
             }
 
-            this.runningProcesses.push(odmRunner.run(runnerOptions, this.uuid, ofRun((err, code, signal) => {
+            this.engine = odmRunner.run(runnerOptions, this.uuid, ofRun((err, code, signal) => {
                     if (err){
                         failStart(err);
                     }else{
@@ -688,8 +684,7 @@ module.exports = class Task{
                     output.trim().split('\n').forEach(line => {
                         addOutput(line.trim());
                     });
-                })
-            );
+                });
         };
 
         if (this.status.code === statusCodes.QUEUED){
@@ -697,14 +692,26 @@ module.exports = class Task{
             this.dateStarted = new Date().getTime();
             this.setStatus(statusCodes.RUNNING);
 
-            // A task runs on its own files, also when it starts again
             this.currentRun = run;
-            taskFolder.find(this.getProjectFolderPath(), config.imagesRoot, ofRun((err, others) => {
+            const unlessCanceled = next => ofRun((err, result) => {
                 if (this.status.code === statusCodes.CANCELED) finished();
                 else if (err) failStart(err);
-                else if (others.length > 0) failStart(new Error(`${others[0].name} is not a file of the task`));
-                else runEngine();
-            }));
+                else next(result);
+            });
+
+            // A task runs on its own files, also when it starts again
+            const checkFolder = () => {
+                taskFolder.find(this.getProjectFolderPath(), config.imagesRoot, unlessCanceled(others => {
+                    if (others.length > 0) failStart(new Error(`${others[0].name} is not a file of the task`));
+                    else runEngine();
+                }));
+            };
+
+            // Two engines never work in one task folder
+            if (this.engine && !this.engine.closed){
+                addOutput("Waiting for the engine of the last run to end\n");
+                this.engine.waitForEnd(unlessCanceled(checkFolder));
+            }else checkFolder();
 
             return true;
         }else{

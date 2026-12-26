@@ -83,7 +83,7 @@ const hostile = {
 
 test('on Windows the engine starts as python.exe run.py, never as run.bat or through a shell', () => {
     const { runner, calls } = loadRunner({ platform: 'win32' });
-    const child = runner.run(hostile, 'task-uuid', () => {}, () => {});
+    const started = runner.run(hostile, 'task-uuid', () => {}, () => {});
 
     expect(calls.spawn).toHaveLength(1);
     const { file, args, options } = calls.spawn[0];
@@ -99,7 +99,7 @@ test('on Windows the engine starts as python.exe run.py, never as run.bat or thr
     ]);
     expect(options.shell).toBeFalsy();
     expect(options.cwd).toBe(engine);
-    expect(child).toBe(calls.spawn[0].child);
+    expect(started.child).toBe(calls.spawn[0].child);
 });
 
 test('on Windows the win32env.bat environment loads with no task option on the cmd.exe line', () => {
