@@ -69,7 +69,8 @@ function makeRunner(command, args, requiredOptions = [], outputTestFile = null, 
         let cwd = undefined;
         if (options.cwd) cwd = options.cwd;
 
-        let childProcess = spawn(command, commandArgs, { env, cwd });
+        // Without a stdin no program can wait for an answer, such as a password
+        let childProcess = spawn(command, commandArgs, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
 
         childProcess
             .on('exit', (code, signal) => done(null, code, signal))
@@ -95,27 +96,28 @@ module.exports = {
                      ["projectFolderPath"]),
 
     sevenZip: makeRunner(apps.sevenZ, function(options){
-            return ["a", "-mx=0", "-y", "-r", "-bd", options.destination].concat(options.pathsToArchive);
+            return ["a", "-mx=0", "-y", "-r", "-bd", options.destination, "--"].concat(options.pathsToArchive);
         },
         ["destination", "pathsToArchive", "cwd"],
         null,
         false),
 
     sevenUnzip: makeRunner(apps.sevenZ, function(options){
-            let cmd = "x"; // eXtract files with full paths
-            if (options.noDirectories) cmd = "e"; //Extract files from archive (without using directory names)
-
-            return [cmd, "-aoa", "-bd", "-y", `-o${options.destination}`, options.file];
+            return ["x", "-aoa", "-bd", "-y", `-o${options.destination}`, options.file];
         },
         ["destination", "file"],
         null,
         false),
 
     unzip: makeRunner(apps.unzip, function(options){
-            const opts = options.noDirectories ? ["-j"] : [];
-            return opts.concat(["-qq", "-o", options.file, "-d", options.destination]);
+            return ["-qq", "-o", options.file, "-d", options.destination];
         },
         ["destination", "file"],
         null,
-        false)
+        false),
+
+    // The tests read an archive and write nothing
+    sevenUnzipTest: makeRunner(apps.sevenZ, options => ["t", "-bd", "-y", options.file], ["file"], null, false),
+
+    unzipTest: makeRunner(apps.unzip, options => ["-tqq", options.file], ["file"], null, false)
 };

@@ -93,7 +93,7 @@ let socket; // {server, close} when config.socket is set
  *        -
  *          name: outputs
  *          in: formData
- *          description: 'An optional serialized JSON string of paths relative to the project directory that should be included in the all.zip result file, overriding the default behavior.'
+ *          description: 'An optional serialized JSON string of paths relative to the project directory that should be included in the all.zip result file, overriding the default behavior. Each value is a string with a relative path in the task folder. A value of another type, or one that starts with - or @, is left out.'
  *          required: false
  *          type: string
  *        -
@@ -154,7 +154,7 @@ app.post('/task/new/init', authCheck, taskNew.assignUUID, formDataParser, taskNe
  *        -
  *          name: images
  *          in: formData
- *          description: Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory with its contents.
+ *          description: 'Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest.'
  *          required: true
  *          type: file
  *        -
@@ -221,13 +221,13 @@ app.post('/task/new/commit/:uuid', authCheck, taskNew.getUUID, taskNew.handleCom
  *        -
  *          name: images
  *          in: formData
- *          description: Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory with its contents.
+ *          description: 'Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest.'
  *          required: false
  *          type: file
  *        -
  *          name: zipurl
  *          in: formData
- *          description: URL of the zip file containing the images to process, plus an optional GEO file and/or an optional GCP file. If included, the GCP file should have .txt extension
+ *          description: URL of the zip file containing the images to process, plus an optional GEO file and/or an optional GCP file. If included, the GCP file should have .txt extension. The regular files of the archive are taken and any other kind of entry is left out
  *          required: false
  *          type: string
  *        -
@@ -263,7 +263,7 @@ app.post('/task/new/commit/:uuid', authCheck, taskNew.getUUID, taskNew.handleCom
  *        -
  *          name: outputs
  *          in: formData
- *          description: 'An optional serialized JSON string of paths relative to the project directory that should be included in the all.zip result file, overriding the default behavior.'
+ *          description: 'An optional serialized JSON string of paths relative to the project directory that should be included in the all.zip result file, overriding the default behavior. Each value is a string with a relative path in the task folder. A value of another type, or one that starts with - or @, is left out.'
  *          required: false
  *          type: string
  *        -
@@ -522,12 +522,30 @@ app.get('/task/:uuid/download/:asset', authCheck, getTaskFromUuid, (req, res) =>
     let asset = req.params.asset !== undefined ? req.params.asset : "all.zip";
     let filePath = req.task.getAssetsArchivePath(asset);
     if (filePath) {
-        if (fs.existsSync(filePath)) {
+        // The archive is opened in the same step as the check, so that no build starts in between
+        let stats, fd;
+        try {
+            stats = fs.lstatSync(filePath, { throwIfNoEntry: false });
+            if (req.task.archiveReady && stats && stats.isFile()) fd = fs.openSync(filePath, 'r');
+        } catch (err) {
+            logger.error(`Could not open ${filePath}: ${err.message}`);
+        }
+        if (fd !== undefined) {
             res.setHeader('Content-Disposition', `attachment; filename=${asset}`);
             res.setHeader('Content-Type', mime.getType(filePath));
-            res.setHeader('Content-Length', fs.statSync(filePath).size);
+            res.setHeader('Content-Length', stats.size);
 
-            const filestream = fs.createReadStream(filePath);
+            const filestream = fs.createReadStream(filePath, { fd });
+            filestream.on('error', err => {
+                logger.error(`Could not send ${filePath}: ${err.message}`);
+                if (res.headersSent) res.destroy();
+                else {
+                    ['Content-Disposition', 'Content-Type', 'Content-Length'].forEach(name => res.removeHeader(name));
+                    res.json({ error: "Asset not ready" });
+                }
+            });
+            // Closes the file, also when the client goes away before the end
+            res.on('close', () => filestream.destroy());
             filestream.pipe(res);
         } else {
             res.json({ error: "Asset not ready" });
