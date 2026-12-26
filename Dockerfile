@@ -1,4 +1,4 @@
-ARG FROM_REPO=ghcr.io/aidronemap/aidm:0.2.0
+ARG FROM_REPO=ghcr.io/aidronemap/aidm:0.4.0
 
 # Build stage. It runs on the target platform, so Bun compiles natively and
 # downloads nothing. Keep the Bun version equal to .bun-version.
