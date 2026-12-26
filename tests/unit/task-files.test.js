@@ -98,7 +98,7 @@ const write = (file, data) => {
     fs.writeFileSync(file, data);
 };
 
-// A folder that is the whole PATH of the API
+// A folder that is the whole PATH of the API. A cancel needs ps.
 function makePath(name, tools) {
     const folder = path.join(work, name);
     fs.mkdirSync(folder);
@@ -163,11 +163,54 @@ fs.lstatSync = (file, ...args) => {
 };
 `;
 
-async function startApi(toolPath, flags = [], runtimeFlags = [], attempts = 3) {
-    const cwd = fs.mkdtempSync(path.join(work, 'api-'));
-    ['tmp', 'data'].forEach(folder => fs.mkdirSync(path.join(cwd, folder)));
+// While the file "hold" is in the folder of the API, a build of all.zip stops with a part of
+// the archive written and makes the file "held". It goes on when "hold" is gone, or fails at
+// once when "hold" says so. HOLD does it for the archiver, inside the API, and hold7z for 7z,
+// which ends when its API is gone.
+const HOLD = `
+const fs = require('fs');
+const createWriteStream = fs.createWriteStream;
+fs.createWriteStream = (file, ...args) => {
+    const stream = createWriteStream(file, ...args);
+    if (String(file).endsWith('all.zip') && fs.existsSync('hold')) {
+        const end = stream.end;
+        stream.end = (...data) => {
+            const fails = fs.readFileSync('hold', 'utf8') === 'fail';
+            fs.writeFileSync('held', '');
+            if (fails) return stream.destroy(new Error('The build fails'));
+            const wait = setInterval(() => {
+                if (fs.existsSync('hold')) return;
+                clearInterval(wait);
+                end.apply(stream, data);
+            }, 20);
+            return stream;
+        };
+    }
+    return stream;
+};
+`;
+const hold7z = file => `#!/bin/sh
+PATH=/usr/bin:/bin
+if [ "$1" = a ] && [ -e ../../hold ]; then
+    echo part > all.zip
+    grep -q fail ../../hold && result=2
+    touch ../../held
+    [ "$result" ] && exit "$result"
+    while [ -e ../../hold ] && kill -0 $PPID; do sleep 0.05; done
+    kill -0 $PPID || exit 1
+    rm all.zip
+fi
+exec "${file}" "$@"
+`;
+
+// cwd is the folder of an API that ran before, to start it again
+async function startApi(toolPath, flags = [], { runtimeFlags = [], cwd, attempts = 3 } = {}) {
+    if (!cwd) {
+        cwd = fs.mkdtempSync(path.join(work, 'api-'));
+        ['tmp', 'data'].forEach(folder => fs.mkdirSync(path.join(cwd, folder)));
+        makeEngine(path.join(cwd, 'engine'));
+    }
     const engine = path.join(cwd, 'engine');
-    makeEngine(engine);
     const port = await freePort();
     const child = Bun.spawn([process.execPath, ...runtimeFlags, path.join(appDir, 'index.js'), '--odx_path', engine, '--port', String(port)].concat(flags), {
         cwd, env: { ...process.env, PATH: toolPath }, stdout: 'ignore', stderr: 'ignore'
@@ -176,7 +219,9 @@ async function startApi(toolPath, flags = [], runtimeFlags = [], attempts = 3) {
     servers.push(child);
     for (let i = 0; i < 150; i++) {
         // Another program may have taken the port meanwhile
-        if (child.exitCode !== null && attempts > 1) return startApi(toolPath, flags, runtimeFlags, attempts - 1);
+        if (child.exitCode !== null && attempts > 1) {
+            return startApi(toolPath, flags, { runtimeFlags, cwd, attempts: attempts - 1 });
+        }
         try {
             await fetch(api.url + '/info');
             return api;
@@ -199,11 +244,11 @@ async function runTask(api, fields, files = [], status = 40) {
     return { uuid: created.uuid, folder: path.join(api.cwd, 'data', created.uuid), ...await finish(api, created.uuid, status) };
 }
 
-async function finish(api, uuid, status) {
+async function finish(api, uuid, status, message = status === 30) {
     for (let i = 0; i < 1000; i++) { // A large task takes a while on a busy machine
         const info = await (await fetch(`${api.url}/task/${uuid}/info?with_output=0`)).json();
         if ([30, 40, 50].includes(info.status.code)) {
-            expect(info.status).toEqual({ code: status, ...(status === 30 ? { errorMessage: expect.any(String) } : {}) });
+            expect(info.status).toEqual({ code: status, ...(message ? { errorMessage: expect.any(String) } : {}) });
             return { info, output: info.output };
         }
         await Bun.sleep(50);
@@ -211,12 +256,20 @@ async function finish(api, uuid, status) {
     throw new Error('The task did not end');
 }
 
-async function restart(api, uuid, status) {
+async function until(condition) {
+    for (let i = 0; i < 400; i++) {
+        if (await condition()) return;
+        await Bun.sleep(20);
+    }
+    throw new Error('It did not happen: ' + condition);
+}
+
+async function restart(api, uuid, ...expected) {
     const res = await fetch(api.url + '/task/restart', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uuid })
     });
     expect(await res.json()).toEqual({ success: true });
-    return finish(api, uuid, status);
+    if (expected.length > 0) return finish(api, uuid, ...expected);
 }
 
 const download = (api, uuid) => fetch(`${api.url}/task/${uuid}/download/all.zip`);
@@ -290,8 +343,8 @@ const TOOLCHAIN_SEED = {
 const seedOf = files => makeZip(Object.entries(files).map(([name, data]) => ({ name, data, mode: data === '' ? 0o000600 : FILE })));
 
 const tools = [
-    ['with unzip and without 7z', () => makePath('unzip-only', { python3: Bun.which('python3'), unzip: Bun.which('unzip') })],
-    ['with 7z', () => makePath('7z-only', { python3: Bun.which('python3'), '7z': sevenZip })]
+    ['with unzip and without 7z', () => makePath('unzip-only', { python3: Bun.which('python3'), ps: Bun.which('ps'), unzip: Bun.which('unzip') })],
+    ['with 7z', () => makePath('7z-only', { python3: Bun.which('python3'), ps: Bun.which('ps'), '7z': sevenZip })]
 ];
 
 describe.each(tools)('%s', (label, toolPath) => {
@@ -346,6 +399,8 @@ describe.each(tools)('%s', (label, toolPath) => {
             { name: 'opensfm/image_list.txt', data: 'x' },
             { name: 'opensfm/exif', data: path.dirname(elsewhere), mode: LINK },
             { name: 'opensfm/tracks.csv/', data: '' },
+            { name: 'opensfm/tracks.csv', data: '', mode: 0o040755 },
+            { name: '', data: '', mode: 0o040755 },
             { name: 'odm_dem/', data: '' },
             { name: '../outside.txt', data: 'x' },
             { name: '/outside.txt', data: 'x' },
@@ -634,7 +689,7 @@ describe.each(tools)('%s', (label, toolPath) => {
     test('a download answers "Asset not ready" when the archive cannot be opened', async () => {
         const preload = path.join(work, label + '.js');
         fs.writeFileSync(preload, SWAP);
-        const node = await startApi(bin, [], ['--preload', preload]);
+        const node = await startApi(bin, [], { runtimeFlags: ['--preload', preload] });
         const task = await runTask(node, { outputs: ['cameras.json'] }, [photo]);
         const archive = path.join(task.folder, 'all.zip');
         const data = fs.readFileSync(archive);
@@ -651,6 +706,124 @@ describe.each(tools)('%s', (label, toolPath) => {
             fs.writeFileSync(archive, data);
             expect(await results(node, task.uuid)).toEqual({ 'cameras.json': 'cameras\n' });
         }
+    });
+
+    describe('a download of a task that runs again', () => {
+        const notReady = { error: 'Asset not ready' };
+        const status = async (node, uuid) => (await (await fetch(`${node.url}/task/${uuid}/info`)).json()).status.code;
+        let node, task, file, options, holdBin;
+
+        // A task with one finished run, and an API whose builds can be held
+        beforeAll(async () => {
+            const preload = path.join(work, label + ' hold.js');
+            fs.writeFileSync(preload, HOLD);
+            holdBin = bin;
+            if (with7z) {
+                holdBin = makePath('7z-hold', { python3: Bun.which('python3'), ps: Bun.which('ps') });
+                fs.writeFileSync(path.join(holdBin, '7z'), hold7z(sevenZip), { mode: 0o755 });
+            }
+            options = { runtimeFlags: ['--preload', preload] };
+            node = await startApi(holdBin, [], options);
+            file = name => path.join(node.cwd, name);
+            task = await runTask(node, { outputs: ['cameras.json', 'run.txt'] }, [photo]);
+        }, 60000);
+
+        // The engine writes run.txt, then waits for the file "go"
+        const steps = run => fs.writeFileSync(path.join(node.engine, 'steps.sh'),
+            `echo ${run} > run.txt\nwhile [ ! -e "$engine/go" ]; do kill -0 $PPID || exit 1; sleep 0.05; done\n`);
+        const go = () => fs.writeFileSync(path.join(node.engine, 'go'), '');
+        const stay = () => fs.rmSync(path.join(node.engine, 'go'), { force: true });
+        const answer = async () => (await download(node, task.uuid)).json();
+        const ofRun = run => ({ 'cameras.json': 'cameras\n', ...(run ? { 'run.txt': run + '\n' } : {}) });
+
+        test('gives the archive of the last run until the new run builds its own', async () => {
+            stay();
+            steps('one');
+            await restart(node, task.uuid);
+            await until(() => fs.existsSync(path.join(task.folder, 'run.txt')));
+            expect(await status(node, task.uuid)).toBe(20);
+            expect(await results(node, task.uuid)).toEqual(ofRun(null));
+            go();
+            await finish(node, task.uuid, 40);
+            expect(await results(node, task.uuid)).toEqual(ofRun('one'));
+
+            // Also when the new run fails before that
+            fs.writeFileSync(path.join(node.engine, 'steps.sh'), 'echo failed > run.txt; exit 1');
+            await restart(node, task.uuid, 30);
+            expect(await results(node, task.uuid)).toEqual(ofRun('one'));
+        });
+
+        test('gives the archive of the last run when the new run is canceled before it builds', async () => {
+            go();
+            steps('first');
+            const other = await runTask(node, { outputs: ['cameras.json', 'run.txt'] }, [photo]);
+            stay();
+            steps('second');
+            await restart(node, other.uuid);
+            await until(() => fs.readFileSync(path.join(other.folder, 'run.txt'), 'utf8') === 'second\n');
+            const canceled = await fetch(node.url + '/task/cancel', { method: 'POST', body: new URLSearchParams({ uuid: other.uuid }) });
+            expect(await canceled.json()).toEqual({ success: true });
+            await finish(node, other.uuid, 50);
+            expect(await results(node, other.uuid)).toEqual(ofRun('first'));
+        });
+
+        test('answers "Asset not ready" while the run builds the archive', async () => {
+            go();
+            steps('two');
+            fs.writeFileSync(file('hold'), 'wait');
+            await restart(node, task.uuid);
+            await until(() => fs.existsSync(file('held')));
+            expect(fs.statSync(path.join(task.folder, 'all.zip')).isFile()).toBe(true);
+            expect(await status(node, task.uuid)).toBe(20);
+            expect(await answer()).toEqual(notReady);
+
+            fs.unlinkSync(file('held'));
+            fs.unlinkSync(file('hold'));
+            await finish(node, task.uuid, 40);
+            expect(await results(node, task.uuid)).toEqual(ofRun('two'));
+        });
+
+        test('answers "Asset not ready" after a build that failed, until a build completes', async () => {
+            go();
+            steps('three');
+            fs.writeFileSync(file('hold'), 'fail');
+            await restart(node, task.uuid, 30, false);
+            expect(fs.existsSync(file('held'))).toBe(true);
+            fs.unlinkSync(file('held'));
+            fs.unlinkSync(file('hold'));
+            fs.writeFileSync(path.join(task.folder, 'all.zip'), 'part');
+            expect(await answer()).toEqual(notReady);
+
+            fs.writeFileSync(path.join(node.engine, 'steps.sh'), 'exit 1');
+            await restart(node, task.uuid, 30);
+            expect(await answer()).toEqual(notReady);
+
+            steps('four');
+            await restart(node, task.uuid, 40);
+            expect(await results(node, task.uuid)).toEqual(ofRun('four'));
+        });
+
+        test('answers "Asset not ready" when the API started again after it stopped during a build', async () => {
+            go();
+            steps('five');
+            fs.writeFileSync(file('hold'), 'wait');
+            await restart(node, task.uuid);
+            await until(() => fs.existsSync(file('held')));
+            node.child.kill('SIGKILL');
+            await node.child.exited;
+            fs.unlinkSync(file('held'));
+            fs.unlinkSync(file('hold'));
+
+            stay();
+            steps('six');
+            node = await startApi(holdBin, [], { ...options, cwd: node.cwd });
+            await until(() => fs.readFileSync(path.join(task.folder, 'run.txt'), 'utf8') === 'six\n');
+            expect(fs.existsSync(path.join(task.folder, 'all.zip'))).toBe(true);
+            expect(await answer()).toEqual(notReady);
+            go();
+            await finish(node, task.uuid, 40);
+            expect(await results(node, task.uuid)).toEqual(ofRun('six'));
+        }, 30000);
     });
 
     test('a download that ends early leaves no file open', async () => {

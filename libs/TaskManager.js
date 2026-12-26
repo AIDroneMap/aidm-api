@@ -235,9 +235,10 @@ class TaskManager{
         this.processNextTask();
     }
 
-    // Writes the task list whenever the task's status code changes
+    // Writes the task list whenever the task's status code changes, or the task asks for it
     watch(task){
         task.onStatusChange.push(() => this.dumpTaskList());
+        task.save = done => this.dumpTaskList(done);
     }
 
     // Stops the execution of a task

@@ -64,6 +64,8 @@ module.exports = class Task{
         this.initialized = false;
         this.onInitialize = []; // Events to trigger on initialization
         this.onStatusChange = []; // Events to trigger when the status code changes
+        this.archiveReady = true; // False from the start of a build of all.zip until a build completes
+        this.save = done => done(); // Writes the task list, set by the task manager
     }
 
     initialize(done, additionalSteps = []){
@@ -470,9 +472,19 @@ module.exports = class Task{
                 taskFolder.remove(this.getProjectFolderPath(), config.imagesRoot, done);
             };
 
-            // 7z would add to the archive of an earlier run
-            const removeArchive = (done) => {
-                fs.rm(this.getAssetsArchivePath('all.zip'), { force: true }, done);
+            // The state is saved first, so that it also holds when the API stops
+            // during the build. 7z would add to the archive of an earlier run.
+            const build = {};
+            const startArchive = (done) => {
+                this.archiveBuild = build;
+                this.archiveReady = false;
+                this.save(() => fs.rm(this.getAssetsArchivePath('all.zip'), { force: true }, done));
+            };
+
+            const finishArchive = (done) => {
+                // A canceled run may end its build after the next run has started one
+                if (this.archiveBuild === build) this.archiveReady = true;
+                this.save(done);
             };
 
             // All paths are relative to the project directory (./data/<uuid>/)
@@ -540,13 +552,13 @@ module.exports = class Task{
             }
 
             // From here on the results are read: they hold files of the task only
-            tasks.push(removeOtherEntries, removeArchive);
+            tasks.push(removeOtherEntries, startArchive);
 
             const taskOutputFile = path.join(this.getProjectFolderPath(), 'task_output.txt');
             tasks.push(saveTaskOutput(taskOutputFile));
 
             const archiveFunc = config.has7z ? createZipArchive : createZipArchiveLegacy;
-            tasks.push(archiveFunc('all.zip', allPaths));
+            tasks.push(archiveFunc('all.zip', allPaths), finishArchive);
 
             // Upload to S3 all paths + all.zip file (if config says so)
             if (S3.enabled()){
@@ -801,7 +813,8 @@ module.exports = class Task{
             options: this.options,
             webhook: this.webhook,
             skipPostProcessing: !!this.skipPostProcessing,
-            outputs: this.outputs || []
+            outputs: this.outputs || [],
+            archiveReady: this.archiveReady
         };
     }
 };

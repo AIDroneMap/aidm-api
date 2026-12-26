@@ -522,13 +522,20 @@ app.get('/task/:uuid/download/:asset', authCheck, getTaskFromUuid, (req, res) =>
     let asset = req.params.asset !== undefined ? req.params.asset : "all.zip";
     let filePath = req.task.getAssetsArchivePath(asset);
     if (filePath) {
-        const stats = fs.lstatSync(filePath, { throwIfNoEntry: false });
-        if (stats && stats.isFile()) {
+        // The archive is opened in the same step as the check, so that no build starts in between
+        let stats, fd;
+        try {
+            stats = fs.lstatSync(filePath, { throwIfNoEntry: false });
+            if (req.task.archiveReady && stats && stats.isFile()) fd = fs.openSync(filePath, 'r');
+        } catch (err) {
+            logger.error(`Could not open ${filePath}: ${err.message}`);
+        }
+        if (fd !== undefined) {
             res.setHeader('Content-Disposition', `attachment; filename=${asset}`);
             res.setHeader('Content-Type', mime.getType(filePath));
             res.setHeader('Content-Length', stats.size);
 
-            const filestream = fs.createReadStream(filePath);
+            const filestream = fs.createReadStream(filePath, { fd });
             filestream.on('error', err => {
                 logger.error(`Could not send ${filePath}: ${err.message}`);
                 if (res.headersSent) res.destroy();

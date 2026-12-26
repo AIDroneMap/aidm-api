@@ -56,7 +56,7 @@ const imageName = name => {
 };
 
 // True for the folder of an accepted seed name, which an archive may list
-const isSeedFolder = name => [...SEED_FILES, ...SEED_FOLDERS].some(file => file.startsWith(name));
+const isSeedFolder = name => name.endsWith('/') && [...SEED_FILES, ...SEED_FOLDERS].some(file => file.startsWith(name));
 
 // Windows does not take every file name that a zip can hold
 const localName = (name, platform = process.platform) => {
