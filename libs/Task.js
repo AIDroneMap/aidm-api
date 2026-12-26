@@ -66,6 +66,8 @@ module.exports = class Task{
         this.onStatusChange = []; // Events to trigger when the status code changes
         this.archiveReady = true; // False from the start of a build of all.zip until a build completes
         this.save = done => done(); // Writes the task list, set by the task manager
+        this.currentRun = null; // Set by start, until the task is restarted
+        this.stepsEnded = Promise.resolve(); // Resolves when every step after the engine has ended, of all runs
     }
 
     initialize(done, additionalSteps = []){
@@ -305,6 +307,16 @@ module.exports = class Task{
     // Starts processing the task with ODM
     // This will spawn a new process.
     start(done){
+        // A canceled run goes on for a while, and the task may have started again
+        // meanwhile. What a run does late counts only while it is the current one,
+        // so every callback that changes the task goes through ofRun.
+        const run = {};
+        const ofRun = fn => (...args) => {
+            if (this.currentRun === run) fn(...args);
+        };
+        const updateProgress = ofRun(progress => this.updateProgress(progress));
+        const addOutput = ofRun(line => this.output.push(line));
+
         const finished = err => {
             this.updateProgress(100);
             this.stopTrackingProcessingTime();
@@ -314,7 +326,7 @@ module.exports = class Task{
         const postProcess = () => {
             const createZipArchive = (outputFilename, files) => {
                 return (done) => {
-                    this.output.push(`Compressing ${outputFilename}\n`);
+                    addOutput(`Compressing ${outputFilename}\n`);
 
                     const zipFile = path.resolve(this.getAssetsArchivePath(outputFilename));
                     const sourcePath = !config.test ?
@@ -341,7 +353,7 @@ module.exports = class Task{
                             done(err);
                         }else{
                             if (code === 0){
-                                this.updateProgress(97);
+                                updateProgress(97);
                                 done();
                             }else done(new Error(`Could not archive .zip file, 7z exited with code ${code}`));
                         }
@@ -351,7 +363,7 @@ module.exports = class Task{
 
             const createZipArchiveLegacy = (outputFilename, files) => {
                 return (done) => {
-                    this.output.push(`Compressing ${outputFilename}\n`);
+                    addOutput(`Compressing ${outputFilename}\n`);
 
                     let output = fs.createWriteStream(this.getAssetsArchivePath(outputFilename));
                     let archive = new ZipArchive({
@@ -370,7 +382,7 @@ module.exports = class Task{
                     // written. Wait for the output file to close, so the task
                     // only completes when the archive can be downloaded whole.
                     output.on('close', () => {
-                        this.updateProgress(97);
+                        updateProgress(97);
                         finish();
                     });
 
@@ -448,13 +460,11 @@ module.exports = class Task{
                             if (err) done(err);
                             else{
                                 if (code === 0){
-                                    this.updateProgress(93);
+                                    updateProgress(93);
                                     done();
                                 }else done(new Error(`Postprocessing failed (${code})`));
                             }
-                        }, output => {
-                            this.output.push(output);
-                        })
+                        }, addOutput)
                     );
                 };
             };
@@ -468,22 +478,26 @@ module.exports = class Task{
                 };
             }
 
+            // A step of a canceled run goes on to its end. It may still write or
+            // upload the archive that this run is about to build.
+            const earlierSteps = this.stepsEnded;
+            const waitForEarlierSteps = (done) => {
+                earlierSteps.then(() => done());
+            };
+
             const removeOtherEntries = (done) => {
                 taskFolder.remove(this.getProjectFolderPath(), config.imagesRoot, done);
             };
 
             // The state is saved first, so that it also holds when the API stops
             // during the build. 7z would add to the archive of an earlier run.
-            const build = {};
             const startArchive = (done) => {
-                this.archiveBuild = build;
                 this.archiveReady = false;
                 this.save(() => fs.rm(this.getAssetsArchivePath('all.zip'), { force: true }, done));
             };
 
             const finishArchive = (done) => {
-                // A canceled run may end its build after the next run has started one
-                if (this.archiveBuild === build) this.archiveReady = true;
+                this.archiveReady = true;
                 this.save(done);
             };
 
@@ -552,7 +566,7 @@ module.exports = class Task{
             }
 
             // From here on the results are read: they hold files of the task only
-            tasks.push(removeOtherEntries, startArchive);
+            tasks.push(waitForEarlierSteps, removeOtherEntries, startArchive);
 
             const taskOutputFile = path.join(this.getProjectFolderPath(), 'task_output.txt');
             tasks.push(saveTaskOutput(taskOutputFile));
@@ -572,13 +586,23 @@ module.exports = class Task{
 
                     S3.uploadPaths(this.getProjectFolderPath(), config.s3Bucket, this.uuid, s3Paths,
                         err => {
-                            if (!err) this.output.push("Done uploading to S3!");
+                            if (!err) addOutput("Done uploading to S3!");
                             done(err);
-                        }, output => this.output.push(output));
+                        }, addOutput);
                 });
             }
 
-            async.series(tasks, (err) => {
+            // After a step of a run that is no longer the current one, no other step starts
+            const steps = tasks.map(task => (done) => {
+                let ended;
+                this.stepsEnded = Promise.all([this.stepsEnded, new Promise(resolve => { ended = resolve; })]);
+                task(err => {
+                    ended();
+                    ofRun(done)(err);
+                });
+            });
+
+            async.series(steps, (err) => {
                 if (!err){
                     this.setStatus(statusCodes.COMPLETED);
                     finished();
@@ -620,7 +644,7 @@ module.exports = class Task{
                 return;
             }
 
-            this.runningProcesses.push(odmRunner.run(runnerOptions, this.uuid, (err, code, signal) => {
+            this.runningProcesses.push(odmRunner.run(runnerOptions, this.uuid, ofRun((err, code, signal) => {
                     if (err){
                         failStart(err);
                     }else{
@@ -656,13 +680,13 @@ module.exports = class Task{
                             finished();
                         }
                     }
-                }, output => {
+                }), output => {
                     // Replace console colors
                     output = output.replace(/\x1b\[[0-9;]*m/g, "");
 
                     // Split lines and trim
                     output.trim().split('\n').forEach(line => {
-                        this.output.push(line.trim());
+                        addOutput(line.trim());
                     });
                 })
             );
@@ -674,14 +698,13 @@ module.exports = class Task{
             this.setStatus(statusCodes.RUNNING);
 
             // A task runs on its own files, also when it starts again
-            const run = this.currentRun = {};
-            taskFolder.find(this.getProjectFolderPath(), config.imagesRoot, (err, others) => {
-                if (this.currentRun !== run) return; // Canceled and started again meanwhile
+            this.currentRun = run;
+            taskFolder.find(this.getProjectFolderPath(), config.imagesRoot, ofRun((err, others) => {
                 if (this.status.code === statusCodes.CANCELED) finished();
                 else if (err) failStart(err);
                 else if (others.length > 0) failStart(new Error(`${others[0].name} is not a file of the task`));
                 else runEngine();
-            });
+            }));
 
             return true;
         }else{
@@ -702,6 +725,7 @@ module.exports = class Task{
                 cb();
             }
         }else if ([statusCodes.CANCELED, statusCodes.FAILED, statusCodes.COMPLETED].indexOf(this.status.code) !== -1){
+            this.currentRun = null;
             this.setStatus(statusCodes.QUEUED);
             this.dateCreated = new Date().getTime();
             this.dateStarted = 0;
