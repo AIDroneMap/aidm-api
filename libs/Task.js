@@ -318,6 +318,13 @@ module.exports = class Task{
             done(err);
         };
 
+        // The run goes on from one part to the next through here, so a canceled
+        // run ends with the part that was running, and the task stays canceled.
+        const unlessCanceled = next => ofRun((...args) => {
+            if (this.status.code === statusCodes.CANCELED) finished();
+            else next(...args);
+        });
+
         const postProcess = () => {
             const createZipArchive = (outputFilename, files) => {
                 return (done) => {
@@ -588,13 +595,12 @@ module.exports = class Task{
                 });
             }
 
-            // After a step of a run that is no longer the current one, no other step starts
             const steps = tasks.map(task => (done) => {
                 let ended;
                 this.stepsEnded = Promise.all([this.stepsEnded, new Promise(resolve => { ended = resolve; })]);
                 task(err => {
                     ended();
-                    ofRun(done)(err);
+                    unlessCanceled(done)(err);
                 });
             });
 
@@ -640,41 +646,34 @@ module.exports = class Task{
                 return;
             }
 
-            this.engine = odmRunner.run(runnerOptions, this.uuid, ofRun((err, code, signal) => {
+            this.engine = odmRunner.run(runnerOptions, this.uuid, unlessCanceled((err, code, signal) => {
                     if (err){
                         failStart(err);
+                    }else if (code === 0){
+                        postProcess();
                     }else{
-                        // Don't evaluate if we caused the process to exit via SIGINT?
-                        if (this.status.code !== statusCodes.CANCELED){
-                            if (code === 0){
-                                postProcess();
-                            }else{
-                                let errorMessage = "";
-                                switch(code){
-                                    case 1:
-                                    case 139:
-                                    case 134:
-                                        errorMessage = `Cannot process dataset`;
-                                        break;
-                                    case 137:
-                                        errorMessage = `Not enough memory`;
-                                        break;
-                                    case 132:
-                                        errorMessage = `Unsupported CPU`;
-                                        break;
-                                    case 3:
-                                        errorMessage = `Installation issue`;
-                                        break;
-                                    default:
-                                        errorMessage = `Processing failed (${code})`;
-                                        break;
-                                }
-                                this.setStatus(statusCodes.FAILED, { errorMessage });
-                                finished();
-                            }
-                        }else{
-                            finished();
+                        let errorMessage = "";
+                        switch(code){
+                            case 1:
+                            case 139:
+                            case 134:
+                                errorMessage = `Cannot process dataset`;
+                                break;
+                            case 137:
+                                errorMessage = `Not enough memory`;
+                                break;
+                            case 132:
+                                errorMessage = `Unsupported CPU`;
+                                break;
+                            case 3:
+                                errorMessage = `Installation issue`;
+                                break;
+                            default:
+                                errorMessage = `Processing failed (${code})`;
+                                break;
                         }
+                        this.setStatus(statusCodes.FAILED, { errorMessage });
+                        finished();
                     }
                 }), output => {
                     // Replace console colors
@@ -693,16 +692,12 @@ module.exports = class Task{
             this.setStatus(statusCodes.RUNNING);
 
             this.currentRun = run;
-            const unlessCanceled = next => ofRun((err, result) => {
-                if (this.status.code === statusCodes.CANCELED) finished();
-                else if (err) failStart(err);
-                else next(result);
-            });
 
             // A task runs on its own files, also when it starts again
             const checkFolder = () => {
-                taskFolder.find(this.getProjectFolderPath(), config.imagesRoot, unlessCanceled(others => {
-                    if (others.length > 0) failStart(new Error(`${others[0].name} is not a file of the task`));
+                taskFolder.find(this.getProjectFolderPath(), config.imagesRoot, unlessCanceled((err, others) => {
+                    if (err) failStart(err);
+                    else if (others.length > 0) failStart(new Error(`${others[0].name} is not a file of the task`));
                     else runEngine();
                 }));
             };
@@ -710,7 +705,10 @@ module.exports = class Task{
             // Two engines never work in one task folder
             if (this.engine && !this.engine.closed){
                 addOutput("Waiting for the engine of the last run to end\n");
-                this.engine.waitForEnd(unlessCanceled(checkFolder));
+                this.engine.waitForEnd(unlessCanceled(err => {
+                    if (err) failStart(err);
+                    else checkFolder();
+                }));
             }else checkFolder();
 
             return true;
