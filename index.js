@@ -529,6 +529,16 @@ app.get('/task/:uuid/download/:asset', authCheck, getTaskFromUuid, (req, res) =>
             res.setHeader('Content-Length', stats.size);
 
             const filestream = fs.createReadStream(filePath);
+            filestream.on('error', err => {
+                logger.error(`Could not send ${filePath}: ${err.message}`);
+                if (res.headersSent) res.destroy();
+                else {
+                    ['Content-Disposition', 'Content-Type', 'Content-Length'].forEach(name => res.removeHeader(name));
+                    res.json({ error: "Asset not ready" });
+                }
+            });
+            // Closes the file, also when the client goes away before the end
+            res.on('close', () => filestream.destroy());
             filestream.pipe(res);
         } else {
             res.json({ error: "Asset not ready" });

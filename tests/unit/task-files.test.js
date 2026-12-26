@@ -145,18 +145,38 @@ function freePort() {
     });
 }
 
-async function startApi(toolPath, flags = []) {
+// Runs inside the API. While the file "swap" is there, all.zip changes right after
+// the download route has looked at it, which no file permission could do for every user.
+const SWAP = `
+const fs = require('fs');
+const lstatSync = fs.lstatSync;
+fs.lstatSync = (file, ...args) => {
+    const stats = lstatSync(file, ...args);
+    if (String(file).endsWith('all.zip') && fs.existsSync('swap')) {
+        const kind = fs.readFileSync('swap', 'utf8');
+        fs.unlinkSync('swap');
+        fs.unlinkSync(file);
+        if (kind === 'loop') fs.symlinkSync('all.zip', file);
+        if (kind === 'folder') fs.mkdirSync(file);
+    }
+    return stats;
+};
+`;
+
+async function startApi(toolPath, flags = [], runtimeFlags = [], attempts = 3) {
     const cwd = fs.mkdtempSync(path.join(work, 'api-'));
     ['tmp', 'data'].forEach(folder => fs.mkdirSync(path.join(cwd, folder)));
     const engine = path.join(cwd, 'engine');
     makeEngine(engine);
     const port = await freePort();
-    const child = Bun.spawn([process.execPath, path.join(appDir, 'index.js'), '--odx_path', engine, '--port', String(port)].concat(flags), {
+    const child = Bun.spawn([process.execPath, ...runtimeFlags, path.join(appDir, 'index.js'), '--odx_path', engine, '--port', String(port)].concat(flags), {
         cwd, env: { ...process.env, PATH: toolPath }, stdout: 'ignore', stderr: 'ignore'
     });
     const api = { cwd, engine, child, url: 'http://127.0.0.1:' + port };
     servers.push(child);
     for (let i = 0; i < 150; i++) {
+        // Another program may have taken the port meanwhile
+        if (child.exitCode !== null && attempts > 1) return startApi(toolPath, flags, runtimeFlags, attempts - 1);
         try {
             await fetch(api.url + '/info');
             return api;
@@ -180,7 +200,7 @@ async function runTask(api, fields, files = [], status = 40) {
 }
 
 async function finish(api, uuid, status) {
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 1000; i++) { // A large task takes a while on a busy machine
         const info = await (await fetch(`${api.url}/task/${uuid}/info?with_output=0`)).json();
         if ([30, 40, 50].includes(info.status.code)) {
             expect(info.status).toEqual({ code: status, ...(status === 30 ? { errorMessage: expect.any(String) } : {}) });
@@ -241,8 +261,10 @@ beforeAll(async () => {
     await new Promise(resolve => archives.listen(0, '127.0.0.1', resolve));
 }, 120000);
 
-afterAll(() => {
-    servers.forEach(child => child.kill());
+afterAll(async () => {
+    // An API that still runs, or writes its task list as it ends, would add files to the folder
+    servers.forEach(child => child.kill('SIGKILL'));
+    await Promise.all(servers.map(child => child.exited));
     cleanups.forEach(cleanup => cleanup());
     if (archives) archives.close();
     fs.rmSync(work, { recursive: true, force: true });
@@ -607,6 +629,55 @@ describe.each(tools)('%s', (label, toolPath) => {
         fs.unlinkSync(archive);
         fs.mkdirSync(archive);
         expect(await (await download(api, task.uuid)).json()).toEqual({ error: 'Asset not ready' });
+    });
+
+    test('a download answers "Asset not ready" when the archive cannot be opened', async () => {
+        const preload = path.join(work, label + '.js');
+        fs.writeFileSync(preload, SWAP);
+        const node = await startApi(bin, [], ['--preload', preload]);
+        const task = await runTask(node, { outputs: ['cameras.json'] }, [photo]);
+        const archive = path.join(task.folder, 'all.zip');
+        const data = fs.readFileSync(archive);
+
+        for (const kind of ['gone', 'loop', 'folder']) {
+            fs.writeFileSync(path.join(node.cwd, 'swap'), kind);
+            const res = await download(node, task.uuid);
+            expect(await res.json()).toEqual({ error: 'Asset not ready' });
+            expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
+            expect(res.headers.get('content-disposition')).toBeNull();
+            expect(fs.existsSync(path.join(node.cwd, 'swap'))).toBe(false);
+
+            fs.rmSync(archive, { recursive: true, force: true });
+            fs.writeFileSync(archive, data);
+            expect(await results(node, task.uuid)).toEqual({ 'cameras.json': 'cameras\n' });
+        }
+    });
+
+    test('a download that ends early leaves no file open', async () => {
+        const task = await runTask(api, { outputs: ['cameras.json'] }, [photo]);
+        const archive = path.join(task.folder, 'all.zip');
+        fs.truncateSync(archive, 100 * 1024 * 1024); // More than a connection holds
+        const open = () => {
+            const folder = `/proc/${api.child.pid}/fd`;
+            return fs.readdirSync(folder).filter(fd => {
+                try { return fs.readlinkSync(path.join(folder, fd)) === archive; } catch (e) { return false; }
+            }).length;
+        };
+
+        const { port } = new URL(api.url);
+        const socket = net.connect(port, '127.0.0.1');
+        await new Promise((resolve, reject) => {
+            socket.on('error', reject);
+            socket.once('data', () => { socket.pause(); resolve(); });
+            socket.write(`GET /task/${task.uuid}/download/all.zip HTTP/1.1\r\nHost: localhost\r\n\r\n`);
+        });
+        expect(open()).toBe(1);
+        socket.destroy();
+        for (let i = 0; i < 40 && open() > 0; i++) await Bun.sleep(50);
+        expect(open()).toBe(0);
+
+        expect((await (await download(api, task.uuid)).arrayBuffer()).byteLength).toBe(100 * 1024 * 1024);
+        expect(open()).toBe(0);
     });
 
     test('S3 and the webhook get files of the task', async () => {
