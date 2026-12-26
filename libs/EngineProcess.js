@@ -19,7 +19,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 const crypto = require('crypto');
 const fs = require('fs');
 const kill = require('tree-kill');
-const logger = require('./logger');
 
 // How long an engine may take to end, in milliseconds. A canceled split job
 // first removes its parts from other machines and prints a line for each, so
@@ -44,9 +43,11 @@ const hasProc = fs.existsSync("/proc/self/environ");
 // process tree holds below the first process, and nothing once that one has
 // ended: its pid may belong to another program by then.
 class EngineProcess{
-    // child is the first process, mark the part of its environment that newMark made, if any
-    constructor(child, mark){
+    // child is the first process, mark the part of its environment that newMark made, if any,
+    // and logger gets the warnings
+    constructor(child, mark, logger){
         this.child = child;
+        this.logger = logger;
         this.mark = hasProc && mark;
         this.running = child.pid !== undefined; // The first process
         this.closed = !this.running; // The engine as a whole
@@ -101,11 +102,11 @@ class EngineProcess{
             const left = Math.min(lastOutput + limits.silence, since + limits.total) - now;
             if (left > 0) return this.checkIn(left);
 
-            logger.warn("The engine of a canceled or earlier run does not end, ending it by force");
+            this.logger.warn("The engine of a canceled or earlier run does not end, ending it by force");
             this.stopping.forcedAt = now;
             if (!this.mark && this.running) this.killTree('SIGKILL');
         }else if (now - forcedAt >= limits.forced){
-            logger.warn("The engine is still there after a forced end");
+            this.logger.warn("The engine is still there after a forced end");
             return this.settle(new Error("the engine of the last run does not end"));
         }
 
@@ -127,7 +128,7 @@ class EngineProcess{
     // On Windows both signals are the forced end of taskkill
     killTree(signal){
         kill(this.child.pid, signal, err => {
-            if (err) logger.warn(`Could not send ${signal} to the engine: ${err.message}`);
+            if (err) this.logger.warn(`Could not send ${signal} to the engine: ${err.message}`);
         });
     }
 

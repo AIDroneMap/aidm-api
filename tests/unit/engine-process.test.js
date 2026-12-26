@@ -11,7 +11,7 @@ afterAll(() => { Object.assign(EngineProcess.limits, normal); });
 
 const start = script => new Promise(resolve => {
     const child = spawn('/bin/sh', ['-c', script]);
-    const engine = new EngineProcess(child, null);
+    const engine = new EngineProcess(child, null, { warn() {} });
     child.stdout.once('data', data => resolve({ engine, child, pid: parseInt(data) }));
 });
 const end = engine => new Promise(resolve => engine.waitForEnd(resolve));

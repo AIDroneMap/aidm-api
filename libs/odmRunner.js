@@ -139,7 +139,7 @@ module.exports = {
         childProcess.stdout.on('data', chunk => outputReceived(chunk.toString()));
         childProcess.stderr.on('data', chunk => outputReceived(chunk.toString()));
 
-        return new EngineProcess(childProcess, mark);
+        return new EngineProcess(childProcess, mark, logger);
     },
     
     getVersion: function(done){
