@@ -846,11 +846,11 @@ describe.each(tools)('%s', (label, toolPath) => {
         });
         expect(open()).toBe(1);
         socket.destroy();
-        for (let i = 0; i < 40 && open() > 0; i++) await Bun.sleep(50);
-        expect(open()).toBe(0);
+        await until(() => open() === 0);
 
+        // A whole download too: the file closes shortly after the last byte
         expect((await (await download(api, task.uuid)).arrayBuffer()).byteLength).toBe(100 * 1024 * 1024);
-        expect(open()).toBe(0);
+        await until(() => open() === 0);
     });
 
     test('S3 and the webhook get files of the task', async () => {
