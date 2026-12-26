@@ -407,7 +407,7 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
       ENGINE_VERSION: ${{ needs.check.outputs.engine-version }}
       VARIANT: ${{ matrix.variant }}
-      ENGINE_FAILURE_LINE: ""
+      ENGINE_FAILURE_LINE: "The program could not process this dataset using the current settings. Check that the images have enough overlap, that there are enough recognizable features and that the images are in focus. The program will now exit."
     steps:
       - name: Download native packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -456,28 +456,53 @@ jobs:
           } | ConvertTo-Json | Set-Content $config -Encoding utf8
           $base = "http://127.0.0.1:$port"
           $api = $null
-          $tracked = [System.Collections.Generic.HashSet[int]]::new()
+          # Windows gives the number of an ended process out again, so a process
+          # is its number and its start time. A process is of the package when
+          # the package held its parent number at the time it started.
+          $tracked = @{}
+          function Get-ProcessKey($process) {
+            "$($process.ProcessId) $($process.CreationDate.Ticks)"
+          }
+          # Adds the new processes of the package to $tracked, and returns every
+          # tracked process that still runs
           function Track-ProcessTree {
-            $processes = @(Get-CimInstance Win32_Process)
+            $processes = @(Get-CimInstance Win32_Process | Where-Object { $null -ne $_.CreationDate })
+            $holders = @{}
+            foreach ($process in $processes) { $holders[[int]$process.ProcessId] = $process }
+            if ($tracked.Count -eq 0 -and $holders.ContainsKey($api.Id)) {
+              $tracked[(Get-ProcessKey $holders[$api.Id])] = $holders[$api.Id]
+            }
             do {
               $added = $false
               foreach ($process in $processes) {
-                if ($tracked.Contains([int]$process.ParentProcessId)) {
-                  if ($tracked.Add([int]$process.ProcessId)) { $added = $true }
-                }
+                $key = Get-ProcessKey $process
+                if ($tracked.ContainsKey($key)) { continue }
+                $started = $process.CreationDate
+                $parents = @($tracked.Values | Where-Object {
+                  $_.ProcessId -eq $process.ParentProcessId -and $_.CreationDate -le $started })
+                if ($parents.Count -eq 0) { continue }
+                # Another process may hold the number of an ended one by now
+                $holder = $holders[[int]$process.ParentProcessId]
+                if ($null -ne $holder -and $holder.CreationDate -le $started `
+                  -and !$tracked.ContainsKey((Get-ProcessKey $holder))) { continue }
+                $tracked[$key] = $process
+                $added = $true
               }
             } while ($added)
+            $processes | Where-Object { $tracked.ContainsKey((Get-ProcessKey $_)) }
+          }
+          function Format-Process($process) {
+            "$($process.Name) $($process.ProcessId), started $($process.CreationDate.ToString('o')), parent $($process.ParentProcessId), $($process.ExecutablePath)"
           }
           try {
             $api = Start-Process -FilePath "$env:NATIVE_APP/aidm-api.exe" `
               -ArgumentList @('--config', "`"$config`"") -WorkingDirectory $env:NATIVE_APP `
               -RedirectStandardOutput "$logs/api-stdout.log" `
               -RedirectStandardError "$logs/api-stderr.log" -PassThru
-            [void]$tracked.Add($api.Id)
             $deadline = (Get-Date).AddSeconds(120)
             $info = $null
             do {
-              Track-ProcessTree
+              $null = Track-ProcessTree
               if ($api.HasExited) { throw "The API exited with code $($api.ExitCode)." }
               try {
                 $info = Invoke-RestMethod "$base/info?token=$token" -TimeoutSec 5
@@ -508,7 +533,7 @@ jobs:
             if (!$task.uuid -or $task.error) { throw "Task creation failed: $($task | ConvertTo-Json -Compress)." }
             $deadline = (Get-Date).AddSeconds(120)
             do {
-              Track-ProcessTree
+              $null = Track-ProcessTree
               if ($api.HasExited) { throw 'The API exited while the task was running.' }
               $result = Invoke-RestMethod "$base/task/$($task.uuid)/info?token=$token" -TimeoutSec 10
               if ($result.error) { throw "Cannot read task status: $($result.error)." }
@@ -534,21 +559,25 @@ jobs:
             }
           } finally {
             if ($null -ne $api) {
-              Track-ProcessTree
+              $null = Track-ProcessTree
               if (!$api.HasExited) {
                 & taskkill.exe /PID $api.Id /T /F
                 if ($LASTEXITCODE -ne 0) { throw 'taskkill could not stop the native package.' }
               }
               $deadline = (Get-Date).AddSeconds(15)
               do {
-                $remaining = @(Get-Process -Id @($tracked) -ErrorAction SilentlyContinue)
+                $remaining = @(Track-ProcessTree)
                 if ($remaining.Count -eq 0) { break }
                 if ((Get-Date) -ge $deadline) {
-                  throw "Native package processes survived taskkill: $($remaining.Id -join ', ')."
+                  $left = @($remaining | ForEach-Object { Format-Process $_ })
+                  $all = @($tracked.Values | Sort-Object CreationDate | ForEach-Object { Format-Process $_ })
+                  @('Left after taskkill:') + $left + @('Process tree:') + $all | Set-Content "$logs/process-tree.log"
+                  throw "Native package processes survived taskkill: $($left -join '; ')."
                 }
                 Start-Sleep -Milliseconds 200
               } while ($true)
-              "Stopped process tree: $(@($tracked) -join ', ')" | Set-Content "$logs/process-tree.log"
+              @('Stopped process tree:') + @($tracked.Values | Sort-Object CreationDate | ForEach-Object { Format-Process $_ }) `
+                | Set-Content "$logs/process-tree.log"
             }
           }
 

@@ -9,7 +9,7 @@ const path = require('path');
 const async = require('async');
 const config = require('../config');
 
-// The image and video extensions of engine 0.2.0 (modules/context.py).
+// The image and video extensions of engine 0.4.0 (modules/context.py).
 // Test mode has no engine to ask, so the lists live here and must follow
 // the engine's when they change.
 const EXTENSIONS = new Set([
