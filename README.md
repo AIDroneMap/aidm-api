@@ -4,7 +4,7 @@
 
 AIDM API is a REST server that accepts drone images, runs the AIDM engine on them, and returns the results. It is forked from [NodeODX](https://github.com/WebODM/NodeODX) and keeps the same API, so clients such as [WebODM](https://github.com/WebODM/WebODM), PyODX and CloudODX can connect to it without changes.
 
-> **Status: 2.7.1.** AIDM API 2.7.1 runs on Bun and ships as one executable, on top of the AIDM 0.2.0 engine. [AIDM UI](https://github.com/AIDroneMap/aidm-ui) 0.2.1 installs the engine on an operator's computer from this API's signed release manifest. The [changelog](CHANGELOG.md) lists what changed.
+> **Status: 2.8.0.** AIDM API 2.8.0 runs on Bun and ships as one executable, on top of the AIDM 0.4.0 engine. For Windows, the release has two [native packages](#windows-native-packages) with the engine inside. [AIDM UI](https://github.com/AIDroneMap/aidm-ui) 0.2.1 installs the engine on an operator's computer from this API's signed release manifest, but not on Windows. The [changelog](CHANGELOG.md) lists what changed.
 
 Documentation is at [aidronemap.dev](https://aidronemap.dev): [running the API](https://aidronemap.dev/api/running/), [configuration](https://aidronemap.dev/api/configuration/), the [API reference](https://aidronemap.dev/api/reference/) and [clients](https://aidronemap.dev/api/clients/). News is on [aidronemap.org](https://aidronemap.org).
 
@@ -19,12 +19,12 @@ AIDroneMap has three separate parts:
 | Web interface | [aidm-ui](https://github.com/AIDroneMap/aidm-ui) | The operator's app: installs the engine, runs jobs, shows and exports the results |
 | Cloud layer | coming later | Spreads jobs across many machines and cloud providers |
 
-Each part works on its own, and the parts talk to each other only through the task API. The engine and this API ship together in one container image. Scheduling across machines is not part of this repository.
+Each part works on its own, and the parts talk to each other only through the task API. The engine and this API ship together in one container image and, for Windows, in one native package. Scheduling across machines is not part of this repository.
 
 ## Quick start
 
 ```
-docker run -p 3000:3000 ghcr.io/aidronemap/aidm-api:2.7.1
+docker run -p 3000:3000 ghcr.io/aidronemap/aidm-api:2.8.0
 ```
 
 Open http://127.0.0.1:3000, add some images and press **Start Task**.
@@ -34,7 +34,7 @@ Open http://127.0.0.1:3000, add some images and press **Start Task**.
 With an NVIDIA GPU and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html):
 
 ```
-docker run -p 3000:3000 --gpus all ghcr.io/aidronemap/aidm-api:2.7.1-gpu
+docker run -p 3000:3000 --gpus all ghcr.io/aidronemap/aidm-api:2.8.0-gpu
 ```
 
 ### Build from source
@@ -74,7 +74,7 @@ The result is one executable with no runtime to install. It needs these files ne
 
 ### Release archives
 
-Each release has an archive for Linux x64, Linux arm64 and Windows x64: `aidm-api-<version>-linux-x64.tar.gz`, `aidm-api-<version>-linux-arm64.tar.gz` and `aidm-api-<version>-windows-x64.zip`. `SHA256SUMS` lists their checksums.
+Each release has an archive for Linux x64, Linux arm64 and Windows x64: `aidm-api-<version>-linux-x64.tar.gz`, `aidm-api-<version>-linux-arm64.tar.gz` and `aidm-api-<version>-windows-x64.zip`. `SHA256SUMS` lists their checksums. These archives hold no engine.
 
 An archive has one folder with the executable (`aidm-api`, or `aidm-api.exe` on Windows), `config-default.json`, `public/`, `helpers/`, `scripts/postprocess.sh`, `docs/swagger.json`, the sample outputs in `tests/`, empty `tmp/` and `data/` folders, `LICENSE`, `SOURCE`, `THIRD-PARTY-NOTICES.txt` and 7-Zip in `apps/7z/`. The notices file has the licences of Bun, of every npm package inside the executable and of the bundled 7-Zip.
 
@@ -88,11 +88,30 @@ cd aidm-api-<version>-linux-x64
 
 The archives bundle 7-Zip. The executable uses it to extract zip files (uploads and `zipurl`) and to build `all.zip`, so you install no zip tool. The images install both `unzip` and `7z`. To run from source, install `unzip` and `7z` and put them on the `PATH`. Without them, tasks with zip files fail with an error. Without `7z`, the API builds `all.zip` with a slower JavaScript fallback.
 
-On Windows, only test mode works today, because there is no Windows engine: run `aidm-api.exe --test`.
+On Windows, the zip alone runs in test mode: `aidm-api.exe --test`. To process images there, use a native package, which has the engine inside.
+
+### Windows native packages
+
+From 2.8.0, each release has two packages for Windows, with this API and the AIDM engine in one archive:
+
+| Package | For |
+| --- | --- |
+| `aidm-native-<version>-windows-x64.tar.gz` | Processing on the CPU |
+| `aidm-native-<version>-windows-x64-cuda.tar.gz` | Processing with an NVIDIA GPU. It needs an NVIDIA driver at version 576.57 or later |
+
+Both need Windows 11 on an x86-64 CPU with AVX2 and FMA. `SHA256SUMS` lists their checksums too.
+
+A package has one folder with the files of the Windows zip, and the engine in `engine/`. Unpack it, then start it from that folder:
+
+```
+tar -xzf aidm-native-<version>-windows-x64.tar.gz
+cd aidm-native-<version>-windows-x64
+.\aidm-api.exe --odx_path engine
+```
 
 ### Release manifest
 
-Each release also publishes `manifest.json` and its Ed25519 signature `manifest.json.sig`. The manifest names the engine images of the release by digest, with their download sizes, and AIDM UI installs the engine only from a manifest whose signature verifies. The public key is in [`.github/manifest-public-key.txt`](.github/manifest-public-key.txt), and the tag run fails before it uploads anything if the signature does not verify against it.
+Each release also publishes `manifest.json` and its Ed25519 signature `manifest.json.sig`. The manifest names the engine images of the release by digest and the two Windows native packages by address and SHA-256, each with its download size. For the CUDA package it also gives the lowest driver version. AIDM UI installs the engine only from a manifest whose signature verifies. The public key is in [`.github/manifest-public-key.txt`](.github/manifest-public-key.txt), and the tag run fails before it uploads anything if the signature does not verify against it.
 
 To build an archive yourself, run `bun install --frozen-lockfile --production`, then `scripts/package.sh linux-x64 dist`. The script downloads the 7-Zip build pinned in `scripts/7zip-sha256sums.txt`.
 
@@ -101,7 +120,7 @@ To build an archive yourself, run `bun install --frozen-lockfile --production`, 
 Results are stored in `/var/www/data` inside the container. Mount a folder there to keep them:
 
 ```
-docker run -p 3000:3000 -v /path/to/storage:/var/www/data ghcr.io/aidronemap/aidm-api:2.7.1
+docker run -p 3000:3000 -v /path/to/storage:/var/www/data ghcr.io/aidronemap/aidm-api:2.8.0
 ```
 
 ## Configuration
@@ -122,13 +141,13 @@ Settings are passed as command-line flags after the image name, or in a JSON fil
 | `--test` | Test mode: simulates the engine, for development without it |
 | `--images_root` | Folder under which a task can be created from a folder of photos with `imagesPath`, through links instead of copies. Without it, `imagesPath` is refused |
 
-Run `docker run --rm ghcr.io/aidronemap/aidm-api:2.7.1 --help` for the full list, and see `config-default.json` for the file format. [Configuration](https://aidronemap.dev/api/configuration/) describes every flag.
+Run `docker run --rm ghcr.io/aidronemap/aidm-api:2.8.0 --help` for the full list, and see `config-default.json` for the file format. [Configuration](https://aidronemap.dev/api/configuration/) describes every flag.
 
 ## API
 
 The [API reference](https://aidronemap.dev/api/reference/) documents every endpoint. The specification files in this repository are [docs/swagger.json](docs/swagger.json) and [docs/index.adoc](docs/index.adoc). It is compatible with the NodeODM task API. [MIGRATION.md](MIGRATION.md) lists the changes from 1.x.
 
-The API version follows semantic versioning. API 2.7.1 ships with engine 0.2.0. The API version stays at or above 2.4.0, because PyODX and WebODM read it from `GET /info` and switch to older code paths below certain versions.
+The API version follows semantic versioning. API 2.8.0 ships with engine 0.4.0. The API version stays at or above 2.4.0, because PyODX and WebODM read it from `GET /info` and switch to older code paths below certain versions.
 
 Any change to the API must stay compatible: new fields and endpoints may be added, and existing ones are not renamed, removed or changed in meaning unless an approved spec says so. So far there is one case: 2.7.0 removed `upstreamVersion` and `engineUpstreamVersion` from `GET /info` ([ADR 0004](docs/adr/0004-the-upstream-fields-leave-the-info-response.md)).
 
