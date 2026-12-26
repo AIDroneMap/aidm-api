@@ -29,7 +29,10 @@ This repository covers a single machine only. Scheduling across machines and clo
 | `scripts/` | Build of the executable, pinned tool downloads, release helpers |
 | `Dockerfile`, `Dockerfile.gpu` | Images built on top of the engine image (`FROM_REPO` build argument) |
 
-Windows batch files inherited from NodeODX (`*.bat`) are not maintained. Do not edit them; they will be removed.
+Two Windows batch files are inherited from NodeODX:
+
+- `helpers/odm_python.bat` is maintained. On Windows, `libs/odmRunner.js` starts it to read the engine's list of options, and the Windows archive and both native packages ship it. Two checks of the release workflow run it: the `windows-engine` scenario of `tests/compat/run.js`, on a small stand-in engine, and the `native-packages-test` job, which reads `/options` from each native package. `tests.yml` runs on Linux only and never reaches it.
+- `docs/generateDocs.bat` is not maintained. Nothing uses it and no test runs it. Do not edit it; it will be removed.
 
 ## Workflow
 

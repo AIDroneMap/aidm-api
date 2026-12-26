@@ -1,0 +1,1 @@
+- `AGENTS.md` says that the Windows helper `helpers/odm_python.bat` is maintained and names the two checks that run it. `docs/generateDocs.bat` stays unmaintained, because nothing uses it. Evidence: both checks passed in the [release run of 2.8.0](https://github.com/AIDroneMap/aidm-api/actions/runs/51964775407) (#101).
