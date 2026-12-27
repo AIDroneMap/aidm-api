@@ -198,6 +198,15 @@ process.kill = (pid, ...args) => {
     return kill.call(process, pid, ...args);
 };
 `;
+// The postprocessing script starts this tool when the API folder holds a point cloud. It does
+// not end by itself while the script waits for it, for up to 10 seconds.
+const ENTWINE = `#!/bin/sh
+PATH=/usr/bin:/bin
+echo $$ > engine/pid.tmp
+mv engine/pid.tmp engine/pid-script
+i=0
+while kill -0 $PPID && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+`;
 // Shortens the limits for the end of an engine
 const LIMITS = { silence: 1500, total: 5000, forced: 500 };
 const SHORT = `Object.assign(require(${JSON.stringify(path.join(appDir, 'libs', 'EngineProcess.js'))}).limits, ${JSON.stringify(LIMITS)});`;
@@ -848,7 +857,7 @@ describe.each(tools)('%s', (label, toolPath) => {
         }, 30000);
     });
 
-    describe('a run that goes on after its cancel, while the task runs again', () => {
+    describe('a run that goes on after its cancel', () => {
         const stored = {};
         let hooks = [];
         let holdUpload = false; // The next upload of all.zip waits for release
@@ -884,6 +893,7 @@ describe.each(tools)('%s', (label, toolPath) => {
                 lateBin = makePath('7z-late', { python3: Bun.which('python3'), ps: Bun.which('ps') });
                 fs.writeFileSync(path.join(lateBin, '7z'), hold7z(sevenZip), { mode: 0o755 });
             }
+            fs.writeFileSync(path.join(lateBin, 'entwine'), ENTWINE, { mode: 0o755 });
         });
 
         // Each test has its own API, which runs one task at a time, uploads to S3 and calls a webhook
@@ -927,7 +937,7 @@ describe.each(tools)('%s', (label, toolPath) => {
         const waits = 'Waiting for the engine of the last run to end\n';
         const codes = task => hooks.filter(hook => hook.uuid === task.uuid).map(hook => hook.status.code);
         const started = run => until(() => fs.existsSync(file('pid-' + run)));
-        const create = () => createTask(node, { outputs: ['run.txt'] }, [photo]);
+        const create = fields => createTask(node, { outputs: ['run.txt'], ...fields }, [photo]);
         const look = async task => (await fetch(`${node.url}/task/${task.uuid}/info?with_output=0`)).json();
         // A new task has the status of a running one until it is in the queue
         const queued = task => until(async () => (await look(task)).status.code === 10);
@@ -1073,6 +1083,82 @@ describe.each(tools)('%s', (label, toolPath) => {
             const { output } = await finish(node, task.uuid, 50);
             expect(output.filter(line => line.startsWith('run '))).toEqual(['run old starts', 'run old ends']);
         });
+
+        // The run ends as one that is canceled while its engine runs: the task stays canceled,
+        // and the webhook hears of it once
+        const endsCanceled = async (task, lines) => {
+            await until(() => codes(task).length > 0);
+            await stays(task, 50, lines);
+            expect(codes(task)).toEqual([50]);
+        };
+        const notReady = { error: 'Asset not ready' };
+        const upload = task => stored[`/bucket/${task.uuid}/all.zip`];
+
+        test('starts no other step after a cancel during the postprocessing script', async () => {
+            write(path.join(node.cwd, 'odm_georeferencing', 'odm_georeferenced_model.laz'), '');
+            next('old');
+            const task = await create({ skipPostProcessing: 'false' });
+            await started('old');
+            await end('old');
+            await started('script');
+            await cancel(node, task.uuid);
+            await endsCanceled(task, ['run old starts', 'run old ends']);
+            expect(await (await download(node, task.uuid)).json()).toEqual(notReady);
+            expect(upload(task)).toBeUndefined();
+        }, 30000);
+
+        test('starts no other step after a cancel during the build of all.zip', async () => {
+            const hold = path.join(node.cwd, 'hold');
+            fs.writeFileSync(hold, 'wait');
+            next('old');
+            const task = await create();
+            await started('old');
+            const second = await create();
+            await queued(second);
+            const third = await create();
+            await queued(third);
+            next('second');
+            await end('old');
+            await until(() => fs.existsSync(path.join(node.cwd, 'held')));
+
+            // The cancel gives the place in the queue to the second task, and the end of the build gives none
+            await cancel(node, task.uuid);
+            await started('second');
+            expect(await (await download(node, task.uuid)).json()).toEqual(notReady);
+            fs.unlinkSync(hold);
+            await endsCanceled(task, ['run old starts', 'run old ends', 'Compressing all.zip\n']);
+            expect(await (await download(node, task.uuid)).json()).toEqual(notReady);
+            expect(upload(task)).toBeUndefined();
+            await stays(third, 10, []);
+
+            next('third');
+            await end('second');
+            await completes(second, 'second');
+            await started('third');
+            await end('third');
+            await completes(third, 'third');
+        }, 30000);
+
+        test('stays canceled after a cancel during the upload to S3, and keeps the archive it built', async () => {
+            release = null;
+            holdUpload = true;
+            next('old');
+            const task = await create();
+            await started('old');
+            await end('old');
+            await until(() => release);
+            await cancel(node, task.uuid);
+            expect(await results(node, task.uuid)).toEqual({ 'run.txt': 'old\n' });
+            release();
+            await endsCanceled(task, ['run old starts', 'run old ends', 'Compressing all.zip\n', 'Done uploading to S3!']);
+            expect(await results(node, task.uuid)).toEqual({ 'run.txt': 'old\n' });
+
+            next('new');
+            await restart(node, task.uuid);
+            await started('new');
+            await end('new');
+            await completes(task, 'new', { lines: [], codes: [50] });
+        }, 30000);
 
         // Starts a task, cancels it and starts it again
         const again = async () => {
