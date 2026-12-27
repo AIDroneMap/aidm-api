@@ -143,6 +143,22 @@ Settings are passed as command-line flags after the image name, or in a JSON fil
 
 Run `docker run --rm ghcr.io/aidronemap/aidm-api:2.8.0 --help` for the full list, and see `config-default.json` for the file format. [Configuration](https://aidronemap.dev/api/configuration/) describes every flag.
 
+### Cluster addresses
+
+The engine option `--sm-cluster` sends the parts of a split job to other nodes. From engine 0.5.0, it works only with the addresses that the environment variable `AIDM_ALLOWED_CLUSTER_HOSTS` lists. Without the variable, the engine refuses every address: it stops at the start with exit code 1, and the task output says which value allows the address. Set the variable where you start the API, which hands it to every engine it starts. A task cannot set or change it.
+
+```
+docker run -p 3000:3000 -e AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000 ghcr.io/aidronemap/aidm-api:2.8.0
+```
+
+For a Windows native package, set it in the PowerShell window before you start `aidm-api.exe`:
+
+```
+$env:AIDM_ALLOWED_CLUSTER_HOSTS = "node.example.com:3000"
+```
+
+Separate several addresses with commas. An address is `host`, `host:port` or `scheme://host[:port]`. The engine uses `https` only on port 443 and `http` on every other port, so `https://node.example.com:3000` and `http://node.example.com:443` are refused. An address without a port means port 443 for `https` and port 80 for `http`. After a change, start the API again.
+
 ## API
 
 The [API reference](https://aidronemap.dev/api/reference/) documents every endpoint. The specification files in this repository are [docs/swagger.json](docs/swagger.json) and [docs/index.adoc](docs/index.adoc). It is compatible with the NodeODM task API. [MIGRATION.md](MIGRATION.md) lists the changes from 1.x.
