@@ -4,6 +4,15 @@ AIDM API uses [Semantic Versioning](https://semver.org).
 
 The AIDM 0.1.0 release ships engine 0.1.0 with API 2.5.0.
 
+## 2.9.0
+
+2.9.0 is a feature release on top of 2.8.0, dated 2026-12-27. Anyone who uses the engine option `--sm-cluster` must set the environment variable `AIDM_ALLOWED_CLUSTER_HOSTS` once after the update, for example `AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000`, where the API starts. Without it the engine refuses the option and the task fails at the start. The images and the Windows native packages move from engine 0.4.0 to engine 0.5.0, and some results of the same survey can differ. Groups of stray points deep below the ground are left out, so they no longer widen the rasters or lower the elevation model. The 2.5D mesh, and the orthophoto made from it, can differ slightly. Calibrated multispectral orthophotos mark empty pixels as no data. `--radiometric-calibration` is switched off for ordinary colour photos. Photos of 360 degree cameras get the spherical lens without an option, photos of Parrot Anafi and early Autel XT705 drones now give camera angles, and capture times count the time zone of the camera. On Windows, a task whose photos, videos or data folder have an accent or another letter outside a to z in the name or path now fails at the start with a message, where it failed later before. The [engine's changelog](https://github.com/AIDroneMap/aidm/blob/v0.5.0/CHANGELOG.md) has the details. `--pc-quality` has the new choice `ultra-plus`. No route, response field, flag or config key is renamed or removed.
+
+### Changed
+
+- `AIDM_ALLOWED_CLUSTER_HOSTS` lists the addresses that `--sm-cluster` may contact, separated by commas (#131). `https` works only on port 443 and `http` on every other port. The API hands the variable from its own environment to the engine at every start, in the images and in both Windows native packages, and no task or request can set or change it. `README.md` and the new `.env.example` describe it. Evidence: `tests/unit/task-files.test.js` runs and restarts tasks through the API and reads what the engine gets, and `tests/unit/odm-runner-windows.test.js` checks the start on Windows, Linux and macOS.
+- In test mode, `GET /options` answers for `sm-cluster` and `pc-quality` as engine 0.5.0 does, with the new help texts and the choice `ultra-plus` (#135). Evidence: the golden files of the compatibility harness.
+
 ## 2.8.0
 
 2.8.0 is a feature release on top of 2.7.1, dated 2026-12-26. The images move from engine 0.2.0 to engine 0.4.0, and results of the same survey can differ: the [engine's changelog](https://github.com/AIDroneMap/aidm/blob/v0.4.0/CHANGELOG.md) says where. It is the first release with native packages for Windows, `windows-x64` for the CPU and `windows-x64-cuda` for NVIDIA GPUs with driver 576.57 or later. Each holds this API and the engine, and the signed release manifest lists both. The API now states which files a task accepts from an archive and which it returns. A client that sends other files in `seed.zip` finds them left out. No route, response field, flag or config key is renamed or removed.
