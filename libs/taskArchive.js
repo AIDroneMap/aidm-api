@@ -34,6 +34,7 @@ const SEED_FILES = new Set([
     'opensfm/reconstruction.json',
     'opensfm/tracks.csv',
     'opensfm/split_merge_stop_at_reconstruction.txt',
+    'opensfm/rs_done.txt',
     'opensfm/features/empty',
     'opensfm/matches/empty'
 ]);

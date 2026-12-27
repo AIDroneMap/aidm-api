@@ -367,6 +367,7 @@ const TOOLCHAIN_SEED = {
     'opensfm/reference_lla.json': '{"latitude": 1}',
     'opensfm/reconstruction.json': '[' + '{"cameras": {}},'.repeat(5000) + '{}]',
     'opensfm/tracks.csv': 'OPENSFM_TRACKS_VERSION_v2\n',
+    'opensfm/rs_done.txt': 'Done!\n',
     'opensfm/features/empty': '',
     'opensfm/matches/empty': '',
     'opensfm/exif/empty': ''
@@ -408,12 +409,12 @@ describe.each(tools)('%s', (label, toolPath) => {
 
         // The outputs that the engine asks for in the first of the two jobs
         const task = await runTask(api, {
-            outputs: ['opensfm/matches', 'opensfm/features', 'opensfm/reconstruction.json', 'opensfm/tracks.csv', 'cameras.json']
+            outputs: ['opensfm/matches', 'opensfm/features', 'opensfm/reconstruction.json', 'opensfm/tracks.csv', 'opensfm/rs_done.txt', 'cameras.json']
         }, [photo, { name: 'seed.zip', data: seedOf(TOOLCHAIN_SEED) }]);
-        const { 'opensfm/reconstruction.json': reconstruction, 'opensfm/tracks.csv': tracks } = TOOLCHAIN_SEED;
+        const { 'opensfm/reconstruction.json': reconstruction, 'opensfm/tracks.csv': tracks, 'opensfm/rs_done.txt': corrected } = TOOLCHAIN_SEED;
         expect(await results(api, task.uuid)).toEqual({
             'opensfm/matches/empty': '', 'opensfm/features/empty': '',
-            'opensfm/reconstruction.json': reconstruction, 'opensfm/tracks.csv': tracks, 'cameras.json': 'cameras\n'
+            'opensfm/reconstruction.json': reconstruction, 'opensfm/tracks.csv': tracks, 'opensfm/rs_done.txt': corrected, 'cameras.json': 'cameras\n'
         });
     });
 
