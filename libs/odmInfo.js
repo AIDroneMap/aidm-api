@@ -291,7 +291,6 @@ module.exports = {
                 if (odmOption.name === 'max-concurrency') maxConcurrencyIsAnOption = true;
                 
                 // Was this option selected by the user?
-                /*jshint loopfunc: true */
                 let opt = options.find(o => o.name === odmOption.name);
                 if (opt){
                     try{

@@ -63,6 +63,23 @@ bun index.js --test
 
 Drop `--test` to use a real engine. Test mode simulates the engine with the sample outputs in `tests/`.
 
+To restart the server after each change to its code, start it with `--watch`:
+
+```
+bun --watch index.js
+```
+
+Add `--test` when no engine is installed.
+
+After a change to the API comments in `index.js`, make `docs/swagger.json` and `docs/index.adoc` again. The second file needs Java. Version 8 works.
+
+```
+cd docs
+./generateDocs.sh
+```
+
+The converter writes `--` as one long dash in `docs/index.adoc`. Put the two hyphens back before you commit.
+
 ### Build the executable
 
 ```
