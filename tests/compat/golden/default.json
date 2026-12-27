@@ -32,7 +32,7 @@
         "access-control-allow-origin": "*"
       },
       "body": {
-        "sha256": "ad1db93588c7f87bfaf46b9e2715ce4e1aef096ec8394beec69d07737c57f01a",
+        "sha256": "12a10ddf20ee734b054447c92dc39937df3427325c32e50c3da1c07c6624e77a",
         "length": 21455
       }
     }
@@ -398,13 +398,14 @@
           "type": "enum",
           "value": "medium",
           "domain": [
+            "ultra-plus",
             "ultra",
             "high",
             "medium",
             "low",
             "lowest"
           ],
-          "help": "Set point cloud quality. Higher quality generates better, denser point clouds, but requires more memory and takes longer. Each step up in quality increases processing time roughly by a factor of 4x.Can be one of: %(choices)s. Default: %(default)s"
+          "help": "Set point cloud quality. Higher quality generates better, denser point clouds, but requires more memory and takes longer. Each step up in quality increases processing time roughly by a factor of 4x. If any image is above 42 megapixels, the engine halves the target resolution of the chosen quality for all images before applying size limits. With ultra-plus, the engine skips that halving, doubling the nominal target resolution and giving four times the nominal target pixel count of ultra before GSD sizing and downsampling rounding. Can be one of: %(choices)s. Default: %(default)s"
         },
         {
           "name": "pc-classify",
@@ -712,7 +713,7 @@
           "type": "string",
           "value": "None",
           "domain": "string",
-          "help": "URL to a ClusterODM instance for distributing a split-merge workflow on multiple nodes in parallel. Default: %(default)s"
+          "help": "URL to a ClusterODM instance for distributing a split-merge workflow on multiple nodes in parallel. Only addresses listed in the AIDM_ALLOWED_CLUSTER_HOSTS environment variable (comma-separated host, host:port, or scheme://host[:port], for example AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000) are allowed. The client uses https only on port 443 and http on every other port. Default: %(default)s"
         },
         {
           "name": "merge",

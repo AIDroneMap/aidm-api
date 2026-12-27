@@ -56,7 +56,7 @@ function acrossDevices() {
     }));
 }
 
-test('the accepted extensions are the engine 0.4.0 image and video lists', () => {
+test('the accepted extensions are the engine 0.5.0 image and video lists', () => {
     expect([...imagesPath.EXTENSIONS].sort()).toEqual([
         '.bmp', '.dng', '.jpeg', '.jpg', '.jxl', '.lrv', '.mov', '.mp4', '.nef', '.png', '.raw', '.tif', '.tiff', '.ts'
     ]);
