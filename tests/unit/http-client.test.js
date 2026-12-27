@@ -3,12 +3,17 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const https = require('https');
+const { randomUUID } = require('crypto');
 const vm = require('vm');
 const { createRequire } = require('module');
 
 const root = path.join(__dirname, '../..');
 const servers = [];
 const folders = [];
+// Marks every request of the client under test. The test servers listen on a free port, and another
+// process on the machine can call that port too, such as a second test run that held it a moment before.
+const mark = randomUUID();
 
 afterEach(() => {
     for (const server of servers.splice(0)) {
@@ -34,8 +39,19 @@ function loadModule(relativePath, overrides = {}, globals = {}, suffix = '') {
     return loaded.exports;
 }
 
+// The real client. Its transports add the mark, so a request it sends twice still counts twice.
+function loadClient(overrides = {}) {
+    const marked = transport => ({
+        request: (options, callback) => transport.request({
+            ...options, headers: { ...options.headers, 'x-test-mark': mark }
+        }, callback)
+    });
+    return loadModule('libs/httpClient.js', { http: marked(http), https: marked(https), ...overrides });
+}
+
 function loadDownload(overrides = {}) {
     return loadModule('libs/taskNew.js', Object.defineProperties({
+        './httpClient': loadClient(),
         './storage': { files: () => () => {} },
         './TaskManager': {},
         './Task': {},
@@ -47,7 +63,10 @@ function loadDownload(overrides = {}) {
 }
 
 async function serve(handler) {
-    const server = http.createServer(handler);
+    const server = http.createServer((request, response) => {
+        if (request.headers['x-test-mark'] !== mark) return request.socket.destroy();
+        handler(request, response);
+    });
     servers.push(server);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     return `http://127.0.0.1:${server.address().port}`;
@@ -112,6 +131,19 @@ test.each([301, 302, 303, 307, 308])('downloads HEAD then GET through %s redirec
     expect(fs.readFileSync(filename, 'utf8')).toBe('archive bytes');
 });
 
+test('does not count the requests of another process', async () => {
+    const calls = [];
+    const address = await serve((request, response) => {
+        calls.push([request.method, request.url]);
+        response.end('archive bytes');
+    });
+    const foreign = () => new Promise(resolve => http.get(address, resolve).on('error', resolve));
+    await foreign();
+    expect(await transfer(loadDownload(), `${address}/archive`, destination())).toEqual([undefined]);
+    await foreign();
+    expect(calls).toEqual([['HEAD', '/archive'], ['GET', '/archive']]);
+});
+
 test('selects the HTTPS transport for both methods across a protocol redirect', async () => {
     const calls = [];
     const address = await serve((request, response) => {
@@ -120,11 +152,12 @@ test('selects the HTTPS transport for both methods across a protocol redirect', 
         }
         response.end('archive bytes');
     });
-    const client = loadModule('libs/httpClient.js', {
+    const client = loadClient({
         https: {
             request: (options, callback) => {
                 calls.push([options.protocol, options.method]);
-                return http.request({ ...options, protocol: 'http:' }, callback);
+                const headers = { ...options.headers, 'x-test-mark': mark };
+                return http.request({ ...options, protocol: 'http:', headers }, callback);
             }
         }
     });
@@ -231,6 +264,7 @@ async function notify(hook, globalHook = null) {
     await new Promise(resolve => {
         const Task = loadModule('libs/Task.js', {
             '../config': { webhook: globalHook },
+            './httpClient': loadClient(),
             './odmRunner': {},
             './odmInfo': {},
             './processRunner': {},
