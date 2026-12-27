@@ -1,16 +1,27 @@
-version: '3.8'
+name: aidm-api
+
 services:
-  node-odm:
-    image: webodm/nodeodx:gpu
+  aidm-api:
+    # Keep the version equal to "version" in package.json
+    image: ghcr.io/aidronemap/aidm-api:2.9.0-gpu
     ports:
       - "3000:3000"
+    environment:
+      # Passed on from the shell or from a .env file next to this file
+      - AIDM_ALLOWED_CLUSTER_HOSTS
     volumes:
-      - ./config-default.json:/var/www/config-default.json
-    privileged: true
+      - ./data:/var/www/data
+      - type: bind
+        source: ./config-default.json
+        target: /var/www/config-default.json
+        read_only: true
+        bind:
+          create_host_path: false
     restart: unless-stopped
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
+              count: all
               capabilities: [gpu]

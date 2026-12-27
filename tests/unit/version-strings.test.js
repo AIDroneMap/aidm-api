@@ -43,6 +43,12 @@ const checks = [
     { file: 'tests/compat/README.md', what: 'archive name', find: all(/aidm-api-(\d+\.\d+\.\d+)-linux-x64/g) }
 ];
 
+// Every file in contrib/ is checked, so a new example cannot be missed. An image
+// without a tag, or with one such as "latest", is a wrong version too.
+const image = /ghcr\.io\/aidronemap\/aidm-api(?::([\w.-]*\w))?/g;
+const imageTags = (text) => [...text.matchAll(image)].map((m) => m[1] || 'no tag');
+const withoutGpu = (tag) => tag.replace(/-gpu$/, '');
+
 test('package.json has a version', () => {
     expect(version).toMatch(/^\d+\.\d+\.\d+$/);
 });
@@ -56,3 +62,20 @@ for (const { file, what, find } of checks) {
         expect(problems).toEqual([]);
     });
 }
+
+test(`each Compose example starts its image at ${version}`, () => {
+    expect(imageTags(read('contrib/docker-compose.cpu.yml'))).toEqual([version]);
+    expect(imageTags(read('contrib/docker-compose.gpu.yml'))).toEqual([`${version}-gpu`]);
+});
+
+test(`no file in contrib names another version than ${version}`, () => {
+    const problems = fs.readdirSync(path.join(root, 'contrib'), { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => `contrib/${entry.name}`)
+        .flatMap((file) => {
+            const text = read(file);
+            const found = [...imageTags(text).map(withoutGpu), ...all(/AIDM API (\d+\.\d+\.\d+)/g)(text)];
+            return found.filter((v) => v !== version).map((v) => `${file}: says ${v}, package.json says ${version}`);
+        });
+    expect(problems).toEqual([]);
+});
