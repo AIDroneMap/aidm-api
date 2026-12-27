@@ -1,0 +1,1 @@
+- The release workflow's start check of the Windows native packages expects the line that engine 0.5.0 prints for the one-image task (#135). `ENGINE_FAILURE_LINE` holds it word for word, and the rest of the check stays as it is. Evidence: `stages/odm_app.py` of the engine holds the line, and the start check runs in the release dry run of 2.9.0.
