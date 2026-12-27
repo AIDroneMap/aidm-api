@@ -37,6 +37,8 @@ With an NVIDIA GPU and the [NVIDIA Container Toolkit](https://docs.nvidia.com/da
 docker run -p 3000:3000 --gpus all ghcr.io/aidronemap/aidm-api:2.9.0-gpu
 ```
 
+To start either image with Docker Compose and keep the results in a folder, use the examples in [contrib/](contrib/README.md).
+
 ### Build from source
 
 Build the engine first, then this API on top of it:
