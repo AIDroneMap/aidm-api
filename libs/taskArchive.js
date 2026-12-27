@@ -24,7 +24,7 @@ const MAX32 = 0xffffffff;
 const COPY_SIZE = 1024 * 1024;
 const MAX_DIRECTORY_SIZE = 32 * 1024 * 1024; // Read whole into memory, at some 100 bytes an entry
 const MAX_NAME_SIZE = 255; // Bytes, the limit of the file systems
-const MAX_LEFT_OUT = 100; // The entries left out that the task output names
+const MAX_LEFT_OUT = 100; // The files left out that the task output names
 
 // The files a split job of the engine sends (modules/remote.py). They must
 // follow the engine's when they change.
@@ -383,6 +383,7 @@ function unpack(file, destination, accept, leaveOut, cb){
 }
 
 module.exports = {
+    MAX_LEFT_OUT,
     seedName,
     imageName,
     localName,

@@ -563,6 +563,57 @@ describe.each(tools)('%s', (label, toolPath) => {
         expect(lines(full)).toEqual([]);
     }, 60000);
 
+    test('the task output names each zip file that is ignored', async () => {
+        const ignored = name => `Ignored zip file ${JSON.stringify(name)}: among the images, only an uploaded seed.zip is unpacked`;
+        const lines = async task => {
+            const output = await (await fetch(`${api.url}/task/${task.uuid}/output`)).json();
+            return output.filter(line => line.includes('Ignored')).sort();
+        };
+        const inner = makeZip([{ name: 'inner.jpg', data: 'x' }]);
+        const odd = 'two\nlines "è".ZIP';
+        const seed = makeZip([{ name: 'images/seeded.jpg', data: 'seeded' }, { name: 'images/seed.zip', data: inner }, { name: 'images/' + odd, data: inner }]);
+        const images = makeZip([{ name: 'a.jpg', data: 'a' }, { name: 'zipurl.zip', data: inner }, { name: 'seed.zip', data: inner }, { name: odd, data: inner }]);
+
+        // A name with a line break, which FormData would not send as it is
+        const body = Buffer.concat([
+            Buffer.from("--limit\r\nContent-Disposition: form-data; name=\"images\"; filename*=utf-8''" + encodeURIComponent(odd) + '\r\nContent-Type: application/zip\r\n\r\n'),
+            inner, Buffer.from('\r\n--limit--\r\n')
+        ]);
+        const headers = { 'Content-Type': 'multipart/form-data; boundary=limit' };
+        const alone = await (await fetch(api.url + '/task/new', { method: 'POST', headers, body })).json();
+        await finish(api, alone.uuid, 40);
+        expect(await lines(alone)).toEqual([ignored(odd)]);
+
+        const outputs = ['images'];
+        const uploaded = await runTask(api, { outputs }, [photo, { name: 'photos.zip', data: inner }, { name: 'Seed.zip', data: 'not an archive' }]);
+        expect(await lines(uploaded)).toEqual(['Seed.zip', 'photos.zip'].map(ignored));
+        expect(await results(api, uploaded.uuid)).toEqual({ 'images/photo.jpg': 'a photo' });
+
+        const seeded = await runTask(api, { outputs }, [photo, { name: 'seed.zip', data: seed }]);
+        expect(await lines(seeded)).toEqual(['seed.zip', odd].map(ignored));
+        expect(await results(api, seeded.uuid)).toEqual({ 'images/photo.jpg': 'a photo', 'images/seeded.jpg': 'seeded' });
+
+        const fetched = await runTask(api, { zipurl: zipurl(images), outputs });
+        expect(await lines(fetched)).toEqual(['seed.zip', odd, 'zipurl.zip'].map(ignored));
+        expect(await results(api, fetched.uuid)).toEqual({ 'images/a.jpg': 'a' });
+
+        const many = Array.from({ length: 102 }, (_, i) => ({ name: `${i}.zip`, data: inner }));
+        const full = await lines(await runTask(api, { zipurl: zipurl(makeZip(many.concat({ name: 'a.jpg', data: 'a' }))) }));
+        expect(full.length).toBe(101);
+        expect(new Set(full).size).toBe(101);
+        expect(full.filter(line => many.some(e => line === ignored(e.name))).length).toBe(100);
+        expect(full).toContain('Ignored zip files: 2 more');
+    }, 60000);
+
+    test('the task output has no line about the archives that a task is created from', async () => {
+        const seed = makeZip([{ name: 'images/seeded.jpg', data: 'seeded' }]);
+        const images = makeZip([{ name: 'a.jpg', data: 'a' }]);
+        for (const [fields, files] of [[{}, [photo]], [{}, [photo, { name: 'seed.zip', data: seed }]], [{ zipurl: zipurl(images) }, []]]) {
+            const task = await runTask(api, fields, files);
+            expect(task.output.filter(line => /ignored|\.zip/i.test(line) && !/^Compressing /.test(line))).toEqual([]);
+        }
+    });
+
     test('a file that is no whole zip archive fails the task with an error', async () => {
         const archive = makeZip([{ name: 'a.jpg', data: 'a', stored: true }]);
         const wrongData = Buffer.from(archive);
