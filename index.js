@@ -154,7 +154,7 @@ app.post('/task/new/init', authCheck, taskNew.assignUUID, formDataParser, taskNe
  *        -
  *          name: images
  *          in: formData
- *          description: 'Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/rs_done.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest.'
+ *          description: 'Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/rs_done.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest. A zip file with another name than seed.zip is ignored: only seed.zip is unpacked. The task output names each ignored zip file, with the same limit. The name zipurl.zip is reserved for the archive of zipurl.'
  *          required: true
  *          type: file
  *        -
@@ -221,13 +221,13 @@ app.post('/task/new/commit/:uuid', authCheck, taskNew.getUUID, taskNew.handleCom
  *        -
  *          name: images
  *          in: formData
- *          description: 'Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/rs_done.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest.'
+ *          description: 'Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/rs_done.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest. A zip file with another name than seed.zip is ignored: only seed.zip is unpacked. The task output names each ignored zip file, with the same limit. The name zipurl.zip is reserved for the archive of zipurl.'
  *          required: false
  *          type: file
  *        -
  *          name: zipurl
  *          in: formData
- *          description: URL of the zip file containing the images to process, plus an optional GEO file and/or an optional GCP file. If included, the GCP file should have .txt extension. The regular files of the archive are taken and any other kind of entry is left out
+ *          description: URL of the zip file containing the images to process, plus an optional GEO file and/or an optional GCP file. If included, the GCP file should have .txt extension. The regular files of the archive are taken and any other kind of entry is left out. A zip file inside the archive is ignored, and the task output names it
  *          required: false
  *          type: string
  *        -
@@ -559,6 +559,7 @@ app.get('/task/:uuid/download/:asset', authCheck, getTaskFromUuid, (req, res) =>
  * definition:
  *   Error:
  *     type: object
+ *     description: 'Every error response of a route has HTTP status 200, also for a wrong token or a download that is not ready, so a client must read the error field. Two cases have no error field. A path or method that the API does not have gives status 404 and an HTML page. A download that fails midway ends with a closed connection before Content-Length bytes have arrived.'
  *     required:
  *       - error
  *     properties:
@@ -575,7 +576,7 @@ app.get('/task/:uuid/download/:asset', authCheck, getTaskFromUuid, (req, res) =>
  *         description: true if the command succeeded, false otherwise
  *       error:
  *         type: string
- *         description: Error message if an error occured
+ *         description: Error message if an error occured. An error has HTTP status 200 too, so a client must read this field
  */
 let uuidCheck = (req, res, next) => {
     if (!req.body.uuid) res.json({ error: "uuid param missing." });

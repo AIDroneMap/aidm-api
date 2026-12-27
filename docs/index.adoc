@@ -342,7 +342,7 @@ _optional_|Token required for authentication (when authentication is required).|
 |*FormData*|*dateCreated* +
 _optional_|An optional timestamp overriding the default creation date of the task.|integer|
 |*FormData*|*images* +
-_optional_|Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/rs_done.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest.|file|
+_optional_|Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/rs_done.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest. A zip file with another name than seed.zip is ignored: only seed.zip is unpacked. The task output names each ignored zip file, with the same limit. The name zipurl.zip is reserved for the archive of zipurl.|file|
 |*FormData*|*imagesPath* +
 _optional_|Path of a folder on this node to create the task from, without uploading the images. It needs the node to run with --images_root, and the folder must lie inside that root (GET /info then returns imagesPath). Every file at the top level of the folder with an image or video extension the engine accepts (.jpg .jpeg .png .tif .tiff .bmp .raw .dng .nef .jxl .mp4 .mov .lrv .ts, in any case) is linked into the task: a hard link, or an absolute symbolic link when a hard link cannot be made. Subfolders are not read, and nothing in the folder is written or removed. Removing the task removes the links only. Cannot be combined with zipurl. Files uploaded with the task, such as a GCP file, are added as usual. A refused folder fails the request with one of these errors: "imagesPath is not enabled on this node. Start the node with --images_root to enable it.", "imagesPath is outside the images root.", "Cannot read imagesPath: <reason>.", "Cannot read the images root: <reason>.", "imagesPath holds no supported image or video file.", "imagesPath and zipurl cannot both be set.", "Cannot link <file> into the task: <reason>."|string|
 |*FormData*|*name* +
@@ -356,7 +356,7 @@ _optional_|When set, skips generation of point cloud tiles.|boolean|
 |*FormData*|*webhook* +
 _optional_|Optional URL to call when processing has ended (either successfully or unsuccessfully).|string|
 |*FormData*|*zipurl* +
-_optional_|URL of the zip file containing the images to process, plus an optional GEO file and/or an optional GCP file. If included, the GCP file should have .txt extension. The regular files of the archive are taken and any other kind of entry is left out|string|
+_optional_|URL of the zip file containing the images to process, plus an optional GEO file and/or an optional GCP file. If included, the GCP file should have .txt extension. The regular files of the archive are taken and any other kind of entry is left out. A zip file inside the archive is ignored, and the task output names it|string|
 |===
 
 
@@ -509,7 +509,7 @@ _required_|UUID of the task|string|
 |*Query*|*token* +
 _optional_|Token required for authentication (when authentication is required).|string|
 |*FormData*|*images* +
-_required_|Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/rs_done.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest.|file|
+_required_|Images to process, plus optional files such as a GEO file (geo.txt), image groups file (image_groups.txt), GCP file (*.txt), seed file (seed.zip) or alignment files (align.las, align.laz, align.tif). If included, the GCP file should have .txt extension. If included, the seed archive pre-populates the task directory. It may hold regular files under these names: any file directly in images/ or in opensfm/exif/, opensfm/camera_models.json, opensfm/reference_lla.json, opensfm/reconstruction.json, opensfm/tracks.csv, opensfm/split_merge_stop_at_reconstruction.txt, opensfm/rs_done.txt, opensfm/features/empty and opensfm/matches/empty. Every other entry is left out, and the task output has one line about it. After 100 such lines one more gives the number of the rest. A zip file with another name than seed.zip is ignored: only seed.zip is unpacked. The task output names each ignored zip file, with the same limit. The name zipurl.zip is reserved for the archive of zipurl.|file|
 |===
 
 
@@ -757,6 +757,8 @@ _optional_|Token required for authentication (when authentication is required).|
 
 [[_error]]
 === Error
+Every error response of a route has HTTP status 200, also for a wrong token or a download that is not ready, so a client must read the error field. Two cases have no error field. A path or method that the API does not have gives status 404 and an HTML page. A download that fails midway ends with a closed connection before Content-Length bytes have arrived.
+
 
 [options="header", cols=".^3,.^11,.^4"]
 |===
@@ -773,7 +775,7 @@ _required_|Description of the error|string
 |===
 |Name|Description|Schema
 |*error* +
-_optional_|Error message if an error occured|string
+_optional_|Error message if an error occured. An error has HTTP status 200 too, so a client must read this field|string
 |*success* +
 _required_|true if the command succeeded, false otherwise|boolean
 |===

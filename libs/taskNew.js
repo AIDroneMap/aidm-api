@@ -335,10 +335,16 @@ module.exports = {
 
             cb => {
                 // Find any *.txt (GCP) file or alignment file and move it to the data/<uuid>/gcp directory
-                // also remove any lingering zipurl.zip
+                // also remove every zip file that is still there. The seed.zip and the
+                // zipurl.zip of the task are gone by now, so these came as an upload
+                // or out of one of those two archives.
                 fs.readdir(destImagesPath, (err, entries) => {
                     if (err) cb(err);
                     else {
+                        const zips = entries.filter(entry => /\.zip$/i.test(entry));
+                        zips.slice(0, taskArchive.MAX_LEFT_OUT).forEach(name => task.output.push(`Ignored zip file ${JSON.stringify(name)}: among the images, only an uploaded seed.zip is unpacked`));
+                        if (zips.length > taskArchive.MAX_LEFT_OUT) task.output.push(`Ignored zip files: ${zips.length - taskArchive.MAX_LEFT_OUT} more`);
+
                         async.eachSeries(entries, (entry, cb) => {
                             if (/\.txt$/gi.test(entry) || /^align\.(las|laz|tif)$/gi.test(entry)) {
                                 movePath(path.join(destImagesPath, entry), path.join(destGcpPath, entry), cb);

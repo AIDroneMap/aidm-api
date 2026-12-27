@@ -86,7 +86,7 @@ cd aidm-api-<version>-linux-x64
 ./aidm-api --odx_path /path/to/aidm
 ```
 
-The archives bundle 7-Zip. The executable uses it to extract zip files (uploads and `zipurl`) and to build `all.zip`, so you install no zip tool. The images install both `unzip` and `7z`. To run from source, install `unzip` and `7z` and put them on the `PATH`. Without them, tasks with zip files fail with an error. Without `7z`, the API builds `all.zip` with a slower JavaScript fallback.
+The archives bundle 7-Zip. The executable uses it to extract `seed.zip` and the archive of `zipurl` and to build `all.zip`, so you install no zip tool. The images install both `unzip` and `7z`. To run from source, install `unzip` and `7z` and put them on the `PATH`. Without them, tasks with one of these two archives fail with an error. Without `7z`, the API builds `all.zip` with a slower JavaScript fallback.
 
 On Windows, the zip alone runs in test mode: `aidm-api.exe --test`. To process images there, use a native package, which has the engine inside.
 
