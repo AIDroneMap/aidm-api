@@ -23,35 +23,52 @@ let fs = require('fs');
 let path = require('path');
 let appRoot = require('./appRoot');
 
-// Set up logging
-// Configure custom File transport to write plain text messages
-let logPath = ( config.logger.logDirectory ? 
-                config.logger.logDirectory : 
-                appRoot.root );
-
-// Check that log file directory can be written to
-try {
-    fs.accessSync(logPath, fs.W_OK);
-} catch (e) {
-    console.log( "Log directory '" + logPath + "' cannot be written to"  );
-    throw e;
-}
-logPath += path.sep;
-logPath += config.instance + ".log";
-
-let transports = [];
-if (!config.deamon){
-    transports.push(new winston.transports.Console({ level: config.logger.level, format: winston.format.simple() }));
+// Writes plain text lines into the log folder. The file transport of winston
+// keeps an error of its file to itself, and then holds up every other
+// transport of the logger. This one reports the error.
+class LogFile extends winston.transports.File{
+    _createStream(source){
+        return super._createStream(source).on('error', err => this.emit('error', err));
+    }
 }
 
-let logger = winston.createLogger({ transports });
-logger.add(new winston.transports.File({
-        format: winston.format.simple(), 
-        filename: logPath, // Write to projectname.log
-        json: false, // Write in plain text, not JSON
+const format = winston.format.simple();
+const level = config.logger.level; // Level of log messages
+const logDirectory = config.logger.logDirectory || appRoot.root;
+
+const logger = winston.createLogger({
+    transports: config.deamon ? [] : [new winston.transports.Console({ level, format })]
+});
+
+// Without its file the log goes to the console, also when the API runs as a daemon
+let file = null;
+const consoleOnly = err => {
+    if (file) logger.remove(file);
+    file = null;
+    if (logger.transports.length === 0) logger.add(new winston.transports.Console({ level, format }));
+    logger.warn(`Cannot write the log file in ${logDirectory} (${err.message}). The log goes to the console only. ` +
+        "To keep a log file, set logger.logDirectory in the configuration file to a folder that the API can write.");
+};
+
+// The file can also fail later, such as on a full disk
+logger.on('error', (err, transport) => {
+    if (transport instanceof LogFile){
+        if (transport === file) consoleOnly(err);
+    }else throw err;
+});
+
+try{
+    fs.accessSync(logDirectory, fs.constants.W_OK); // The transport would make a missing folder
+    file = new LogFile({
+        format,
+        filename: path.join(logDirectory, config.instance + ".log"), // Write to projectname.log
         maxsize: config.logger.maxFileSize, // Max size of each file
         maxFiles: config.logger.maxFiles, // Max number of files
-        level: config.logger.level // Level of log messages
-    }));
+        level
+    });
+    logger.add(file);
+}catch(err){
+    consoleOnly(err);
+}
 
 module.exports = logger;
