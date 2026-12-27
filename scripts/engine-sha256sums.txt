@@ -1,5 +1,5 @@
 # Engine archives for native packages. No entries means no native packages.
 # Archive rows: SHA-256  file-name  variant  [minimumDriverVersion]
-version 0.4.0
-c176a86805184c6dee327f8a16c62caa6389cc54a10ae5d748e546d831e52d53  aidm-0.4.0-windows-x64.tar.gz  windows-x64
-87fe4b1f98b968d1ed0fdff4b56cf2a19e8f6f71113a3a9eae3e3e625932863d  aidm-0.4.0-windows-x64-cuda.tar.gz  windows-x64-cuda  576.57
+version 0.5.0
+c8f45266aea1bffe503a265e3aaaad24afbd8ffe6d36753a3801900c5fcc803f  aidm-0.5.0-windows-x64.tar.gz  windows-x64
+134481ba7d60293a74ce3f8736b6a4a98be1cf58446d5fd70ca2fb3a9537bca4  aidm-0.5.0-windows-x64-cuda.tar.gz  windows-x64-cuda  576.57

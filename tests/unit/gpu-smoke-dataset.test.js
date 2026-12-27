@@ -2,7 +2,7 @@
 // the release workflow. The script loads the engine's gpu-smoke-modal.py from
 // the engine release the image is built on, so it must call that module the
 // way that release defines it. The stub below has the dataset helpers of
-// engine 0.4.0: select_dataset(config, name) and
+// engine 0.5.0: select_dataset(config, name) and
 // fetch_dataset(dataset, cache, folder). Its fetch_dataset records the call
 // and stops the script there, before it needs Modal.
 const { test, expect, beforeAll, afterAll } = require('bun:test');

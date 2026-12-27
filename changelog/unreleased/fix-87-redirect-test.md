@@ -1,1 +1,0 @@
-- The unit tests of the download and webhook client count only the requests of that client. Before, a second test run on the same machine could call the port of a test server, and the test failed on the extra request. Evidence: `does not count the requests of another process` in `tests/unit/http-client.test.js` (#87).

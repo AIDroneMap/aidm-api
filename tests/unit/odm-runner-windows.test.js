@@ -40,7 +40,8 @@ const win32Path = Object.assign({}, path.win32, {
     resolve: (...parts) => path.win32.resolve(apiFolder, ...parts)
 });
 
-function loadRunner({ platform, setStatus = 0, odxPath }) {
+// env replaces the environment of the API, and win32env.bat then reports what it got
+function loadRunner({ platform, setStatus = 0, odxPath, env }) {
     const calls = { spawn: [], spawnSync: [] };
     const childProcess = {
         spawn(file, args, options) {
@@ -50,7 +51,8 @@ function loadRunner({ platform, setStatus = 0, odxPath }) {
         },
         spawnSync(file, args, options) {
             calls.spawnSync.push({ file, args, options });
-            return { status: setStatus, stdout: Buffer.from(setOutput, 'utf16le'), stderr: Buffer.alloc(0) };
+            const output = env ? Object.entries(options.env).map(([name, value]) => `${name}=${value}\r\n`).join('') : setOutput;
+            return { status: setStatus, stdout: Buffer.from(output, 'utf16le'), stderr: Buffer.alloc(0) };
         }
     };
     const overrides = {
@@ -65,7 +67,7 @@ function loadRunner({ platform, setStatus = 0, odxPath }) {
     const context = vm.createContext({
         module: { exports: {} },
         require: name => Object.hasOwn(overrides, name) ? overrides[name] : originalRequire(name),
-        process
+        process: env ? { env, nextTick: process.nextTick } : process
     });
     vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
     return { runner: context.module.exports, calls };
@@ -131,6 +133,23 @@ test('on Windows the engine gets exactly the environment win32env.bat reported',
         PROJECT_NOTE: 'a=b',
         USERPROFILE: 'C:\\Users\\Zoë'
     });
+});
+
+test('AIDM_ALLOWED_CLUSTER_HOSTS goes from the environment of the API to the engine at each start', () => {
+    const hosts = 'node.example.com:3000,https://other.example.com';
+    const options = { ...hostile, 'AIDM_ALLOWED_CLUSTER_HOSTS': 'changed.example.com', 'sm-cluster': 'http://changed.example.com:3000' };
+    for (const platform of ['win32', 'linux', 'darwin']) {
+        for (const env of [{ AIDM_ALLOWED_CLUSTER_HOSTS: hosts }, {}]) {
+            const { runner, calls } = loadRunner({ platform, env });
+            runner.run(options, 'task-uuid', () => {}, () => {});
+            runner.run(options, 'task-uuid', () => {}, () => {});
+
+            expect(calls.spawn).toHaveLength(2);
+            for (const { options: { env: given } } of [...calls.spawn, ...calls.spawnSync]) {
+                expect(given.AIDM_ALLOWED_CLUSTER_HOSTS).toBe(env.AIDM_ALLOWED_CLUSTER_HOSTS);
+            }
+        }
+    }
 });
 
 test('on Windows a relative --odx_path resolves against the API working folder', () => {

@@ -225,7 +225,7 @@ exec "${file}" "$@"
 `;
 
 // cwd is the folder of an API that ran before, to start it again
-async function startApi(toolPath, flags = [], { runtimeFlags = [], cwd, attempts = 3 } = {}) {
+async function startApi(toolPath, flags = [], { runtimeFlags = [], cwd, env = {}, attempts = 3 } = {}) {
     if (!cwd) {
         cwd = fs.mkdtempSync(path.join(work, 'api-'));
         ['tmp', 'data'].forEach(folder => fs.mkdirSync(path.join(cwd, folder)));
@@ -234,14 +234,14 @@ async function startApi(toolPath, flags = [], { runtimeFlags = [], cwd, attempts
     const engine = path.join(cwd, 'engine');
     const port = await freePort();
     const child = Bun.spawn([process.execPath, ...runtimeFlags, path.join(appDir, 'index.js'), '--odx_path', engine, '--port', String(port)].concat(flags), {
-        cwd, env: { ...process.env, PATH: toolPath }, stdout: 'ignore', stderr: 'ignore'
+        cwd, env: { ...process.env, ...env, PATH: toolPath }, stdout: 'ignore', stderr: 'ignore'
     });
     const api = { cwd, engine, child, url: 'http://127.0.0.1:' + port };
     servers.push(child);
     for (let i = 0; i < 150; i++) {
         // Another program may have taken the port meanwhile
         if (child.exitCode !== null && attempts > 1) {
-            return startApi(toolPath, flags, { runtimeFlags, cwd, attempts: attempts - 1 });
+            return startApi(toolPath, flags, { runtimeFlags, cwd, env, attempts: attempts - 1 });
         }
         try {
             await fetch(api.url + '/info');
@@ -1425,6 +1425,60 @@ describe.each(tools)('%s', (label, toolPath) => {
         await restart(node, task.uuid, 30);
         for (let i = 0; i < 100 && hooks.length < 2; i++) await Bun.sleep(50);
         expect(hooks.map(hook => [hook.status.code, hook.images])).toEqual([[40, []], [30, []]]);
+    }, 60000);
+});
+
+// The engine contacts only the addresses of --sm-cluster that this variable lists, so it is
+// for the operator of the node to set and not for who creates a task
+describe('AIDM_ALLOWED_CLUSTER_HOSTS', () => {
+    const name = 'AIDM_ALLOWED_CLUSTER_HOSTS';
+    const hosts = 'node.example.com:3000,https://other.example.com';
+    const seen = output => output.filter(line => line.startsWith('hosts: '));
+    let bin;
+
+    beforeAll(() => {
+        bin = makePath('cluster', { python3: Bun.which('python3'), ps: Bun.which('ps'), unzip: Bun.which('unzip') });
+    });
+
+    async function start(value) {
+        const api = await startApi(bin, [], { env: { [name]: value } });
+        write(path.join(api.engine, 'steps.sh'), `echo "hosts: \${${name}-not set}"\n[ ! -e ../../engine/hold ] || sleep 60\n`);
+        return api;
+    }
+
+    test('reaches the engine at every start', async () => {
+        const api = await start(hosts);
+        const task = await runTask(api, {}, [photo]);
+        expect(seen(task.output)).toEqual(['hosts: ' + hosts]);
+        expect(seen((await restart(api, task.uuid, 40)).output)).toEqual(['hosts: ' + hosts]);
+
+        // A task that was stopped while its engine ran
+        write(path.join(api.engine, 'hold'), '');
+        await restart(api, task.uuid);
+        await until(async () => seen(await (await fetch(`${api.url}/task/${task.uuid}/output`)).json()).length > 0);
+        await cancel(api, task.uuid);
+        fs.unlinkSync(path.join(api.engine, 'hold'));
+        expect(seen((await restart(api, task.uuid, 40)).output)).toEqual(['hosts: ' + hosts]);
+    }, 60000);
+
+    test('no task and no request can set or change it', async () => {
+        const other = 'changed.example.com:3000';
+        const options = [name, '--' + name, 'env', name + '=' + other].map(name => ({ name, value: other }));
+        for (const [value, expected] of [[hosts, hosts], [undefined, 'not set']]) {
+            const api = await start(value);
+            const task = await runTask(api, { [name]: other, env: { [name]: other }, options }, [photo]);
+            expect(seen(task.output)).toEqual(['hosts: ' + expected]);
+            expect(task.output.join('\n')).not.toContain(other);
+
+            const res = await fetch(api.url + '/task/restart?' + new URLSearchParams({ [name]: other }), {
+                method: 'POST', headers: { 'Content-Type': 'application/json', [name]: other },
+                body: JSON.stringify({ uuid: task.uuid, options, [name]: other, env: { [name]: other } })
+            });
+            expect(await res.json()).toEqual({ success: true });
+            const again = await finish(api, task.uuid, 40);
+            expect(seen(again.output)).toEqual(['hosts: ' + expected]);
+            expect(again.output.join('\n')).not.toContain(other);
+        }
     }, 60000);
 });
 
