@@ -554,9 +554,12 @@ function envWithoutTools() {
 // ---------------------------------------------------------------------------
 // Server process
 
-// A live scenario starts the API without --test, so it runs a real engine
-function startServer(command, copyDir, port, flags, noTools, live) {
-    const full = resolveCommand(command, copyDir);
+// A live scenario starts the API without --test, so it runs a real engine.
+// workDir is the working folder of the API, the app copy in most scenarios.
+function startServer(command, copyDir, workDir, port, flags, noTools, live) {
+    let full = resolveCommand(command, copyDir);
+    // From another folder, a file argument such as index.js needs its whole path too
+    if (workDir !== copyDir) full = full.map(part => resolveCommand([part], copyDir)[0]);
     let env = process.env;
     if (noTools) {
         // Find the program first, because the new PATH cannot find it
@@ -577,7 +580,7 @@ function startServer(command, copyDir, port, flags, noTools, live) {
     };
     let child;
     try {
-        child = spawn(full[0], args, { cwd: copyDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+        child = spawn(full[0], args, { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) {
         server.exited = true;
         server.exitInfo = 'spawn failed: ' + e.message;
@@ -696,7 +699,7 @@ function startHookServer() {
 // Scenario context
 
 // The target is the port, or the socket path of a socket scenario
-function makeContext(env, port, appDir, target) {
+function makeContext(env, port, appDir, workDir, target) {
     const entries = [];
     let realAppDir = null;
     try { realAppDir = fs.realpathSync(appDir); } catch (e) { /* no copy */ }
@@ -704,6 +707,7 @@ function makeContext(env, port, appDir, target) {
     const ctx = {
         port,
         appDir,
+        workDir,
         entries,
         token: '',
         hook: env.hook,
@@ -1313,6 +1317,8 @@ function findPythonHome() {
     return fs.existsSync(path.join(home, 'python.exe')) ? home : null;
 }
 
+const LIVE_INSTALL_FOLDER = 'install folder';
+const LIVE_WORK_FOLDER = 'working folder';
 const LIVE_MARKER = 'set by win32env.bat';
 const LIVE_STDOUT = 'live engine: run.py started';
 const LIVE_REPORT = 'odm_report/live-engine.json';
@@ -1375,7 +1381,10 @@ function realPath(p) {
 }
 
 // On Windows the API runs a real engine: no --test, and a relative
-// --odx_path. One task must load the environment of win32env.bat, start the
+// --odx_path. The API is installed in one folder and works in another, both
+// with a space in the path, so the start fails unless the API reads the list
+// of options through the helper of its install folder. data\ and tmp\ exist
+// only in the working folder. One task must load the environment of win32env.bat, start the
 // package's Python with -X utf8 on run.py from the engine folder, pass a task
 // option that holds cmd.exe syntax through unchanged, stream the engine's
 // output, and put the engine's output file in all.zip. The scenario checks
@@ -1383,15 +1392,21 @@ function realPath(p) {
 scenarios.push({
     name: 'windows-engine',
     live: true,
-    flags: () => ['--odx_path', 'engine'],
-    prepare: (copyDir, env) => {
-        // The copy skips data/, which a release archive holds and the API needs outside test mode
-        fs.mkdirSync(path.join(copyDir, 'data'));
+    flags: () => ['--odx_path', path.join('..', LIVE_INSTALL_FOLDER, 'engine')],
+    prepare: (copyDir, env, workDir) => {
+        // The API needs both folders outside test mode, in its working folder
+        fs.mkdirSync(path.join(workDir, 'data'), { recursive: true });
+        fs.mkdirSync(path.join(workDir, 'tmp'));
+        rmrf(path.join(copyDir, 'tmp'));
         makeLiveEngine(path.join(copyDir, 'engine'), env.pythonHome);
     },
     cleanup: copyDir => removeLiveEngineLink(path.join(copyDir, 'engine')),
     run: async function (c) {
         const engine = path.join(c.appDir, 'engine');
+        const offered = await c.quiet('/options');
+        if (!Array.isArray(offered) || !offered.some(o => o.name === 'live-note')) {
+            throw new Error('/options does not hold the option of the engine: ' + JSON.stringify(offered));
+        }
         const t = await c.newTask('task new', '/task/new', {
             fields: { name: 'live engine', options: JSON.stringify([{ name: 'live-note', value: LIVE_NOTE }]) },
             files: c.images('v', 2)
@@ -1417,9 +1432,13 @@ scenarios.push({
         if (!/[\\/]engine[\\/]python[\\/]python\.exe$/i.test(report.executable)) problems.push('The engine did not run on the package Python: ' + report.executable);
         if (realPath(report.cwd) !== realPath(engine)) problems.push('The engine did not run in the engine folder: ' + report.cwd);
         if (noteAt === -1 || report.args[noteAt + 1] !== LIVE_NOTE) problems.push('The task option did not reach run.py unchanged: ' + JSON.stringify(report.args));
-        if ([engine, c.appDir].some(d => fs.existsSync(path.join(d, 'injected.txt')))) problems.push('A shell ran a command from the task option');
+        if ([engine, c.appDir, c.workDir].some(d => fs.existsSync(path.join(d, 'injected.txt')))) problems.push('A shell ran a command from the task option');
+        if (!fs.existsSync(path.join(c.workDir, 'data', t))) problems.push('The task folder is not in data of the working folder');
+        ['data', 'tmp'].forEach(d => {
+            if (fs.existsSync(path.join(c.appDir, d))) problems.push('The API made ' + d + ' in its install folder');
+        });
         if (problems.length) throw new Error(problems.join('\n') + '\nReport of run.py: ' + JSON.stringify(report));
-        return 'Windows: the engine ran with the environment of win32env.bat and Python -X utf8, and its output file is in all.zip';
+        return 'Windows: from a separate working folder, the engine ran with the environment of win32env.bat and Python -X utf8, and its output file is in all.zip';
     }
 });
 
@@ -1524,30 +1543,32 @@ function compareSameSteps(actual, otherName, skipZip) {
 
 async function runScenario(sc, opts, env) {
     const result = { name: sc.name, steps: 0, problems: [], error: null, log: [] };
-    const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidm-compat-' + sc.name + '-'));
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aidm-compat-' + sc.name + '-'));
+    const copyDir = sc.live ? path.join(tempDir, LIVE_INSTALL_FOLDER) : tempDir;
+    const workDir = sc.live ? path.join(tempDir, LIVE_WORK_FOLDER) : copyDir;
     let server = null;
     try {
         copyApp(opts.appDir, copyDir);
-        if (sc.prepare) sc.prepare(copyDir, env);
+        if (sc.prepare) sc.prepare(copyDir, env, workDir);
         const port = await freePort();
         const socketPath = sc.socket ? path.join(copyDir, 'api.sock') : null;
         if (socketPath && process.platform === 'win32') {
-            server = startServer(opts.command, copyDir, port, ['--socket', socketPath], false);
+            server = startServer(opts.command, copyDir, workDir, port, ['--socket', socketPath], false);
             await checkSocketRefusal(server);
             result.note = 'Windows: the start with --socket failed with the expected error, no request sent';
             return result;
         }
         if (sc.refuses) {
-            server = startServer(opts.command, copyDir, port, sc.flags(env), false);
+            server = startServer(opts.command, copyDir, workDir, port, sc.flags(env), false);
             await checkRefusal(server, sc.flags(env).join(' '), sc.refuses(port));
             result.note = 'the start failed with the expected error, no request sent';
             return result;
         }
         const flags = sc.flags(env).concat(socketPath ? ['--socket', socketPath] : []);
-        server = startServer(opts.command, copyDir, port, flags, !!sc.noTools, !!sc.live);
+        server = startServer(opts.command, copyDir, workDir, port, flags, !!sc.noTools, !!sc.live);
         const target = socketPath || port;
         await waitReady(server, target);
-        const ctx = makeContext(env, port, copyDir, target);
+        const ctx = makeContext(env, port, copyDir, workDir, target);
         const note = await sc.run(ctx);
         result.steps = ctx.entries.length;
         if (sc.live) {
@@ -1605,8 +1626,8 @@ async function runScenario(sc, opts, env) {
                 return result;
             }
         }
-        if (!opts.keep) rmrf(copyDir);
-        else console.log('Kept ' + copyDir);
+        if (!opts.keep) rmrf(tempDir);
+        else console.log('Kept ' + tempDir);
     }
     return result;
 }
