@@ -30,6 +30,10 @@ COPY public /var/www/public
 COPY helpers /var/www/helpers
 COPY scripts /var/www/scripts
 COPY docs/swagger.json /var/www/docs/swagger.json
+# The sample files of test mode. Keep the list equal to the one in .dockerignore.
+COPY tests/odm_options.json /var/www/tests/odm_options.json
+COPY tests/odm_output.txt /var/www/tests/odm_output.txt
+COPY tests/processing_results /var/www/tests/processing_results
 
 RUN for i in $(seq 1 20); do \
         apt-get update && apt-get install -y curl unzip p7zip-full && break; \
@@ -41,6 +45,6 @@ RUN for i in $(seq 1 20); do \
     ln -s /code/SuperBuild/install/bin/untwine /usr/bin/untwine && \
     ln -s /code/SuperBuild/install/bin/entwine /usr/bin/entwine && \
     ln -s /code/SuperBuild/install/bin/pdal /usr/bin/pdal && \
-    mkdir -p tmp data && /var/www/aidm-api --powercycle
+    mkdir -p tmp data tests/data && /var/www/aidm-api --powercycle && /var/www/aidm-api --test --powercycle
 
 ENTRYPOINT ["/var/www/aidm-api"]
