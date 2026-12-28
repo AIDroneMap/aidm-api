@@ -82,7 +82,7 @@ curl --unix-socket "$HOME/task-api.sock" http://localhost/info
 
 An answer with the JSON of `/info` is a pass. A refused connection or a permission error is the socket mode or the relay's user, and comes back to this spec.
 
-The command has no `--test`. The images do not ship `tests/`, so test mode stops at start with `ENOENT: no such file or directory, open '/var/www/tests/odm_options.json'`. Without it, the API in the image uses the image's engine, and `/info` answers. On 1 Nov 2026 the maintainer ran the check on a dry-run arm64 image, and `/info` answered through the relayed socket.
+The command has no `--test`. The images up to 2.9.0 do not hold the sample files of test mode, so there test mode stops at start with `ENOENT: no such file or directory, open '/var/www/tests/odm_options.json'`. Without it, the API in the image uses the image's engine, and `/info` answers. On 1 Nov 2026 the maintainer ran the check on a dry-run arm64 image, and `/info` answered through the relayed socket.
 
 ### 3. A task from a folder the API can read (#47, ADR 0002)
 

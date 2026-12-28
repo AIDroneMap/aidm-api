@@ -1,5 +1,8 @@
 node_modules
-tests
+tests/*
+!tests/odm_options.json
+!tests/odm_output.txt
+!tests/processing_results
 tmp
 nodeodx.exe
 dist

@@ -54,6 +54,14 @@ docker build -f aidm/gpu.Dockerfile -t aidm:gpu aidm
 docker build -f aidm-api/Dockerfile.gpu --build-arg FROM_REPO=aidm:gpu -t aidm-api:gpu aidm-api
 ```
 
+To try a client without processing, start either image in test mode, which answers every task with sample results:
+
+```
+docker run -p 3000:3000 aidm-api --test
+```
+
+In test mode the task folders are in `/var/www/tests/data` inside the container.
+
 ### Run from source
 
 You need [Bun](https://bun.sh). The version is in `.bun-version`.
