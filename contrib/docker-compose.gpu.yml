@@ -3,7 +3,7 @@ name: aidm-api
 services:
   aidm-api:
     # Keep the version equal to "version" in package.json
-    image: ghcr.io/aidronemap/aidm-api:2.9.0-gpu
+    image: ghcr.io/aidronemap/aidm-api:2.9.1-gpu
     ports:
       - "3000:3000"
     environment:

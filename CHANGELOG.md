@@ -4,6 +4,21 @@ AIDM API uses [Semantic Versioning](https://semver.org).
 
 The AIDM 0.1.0 release ships engine 0.1.0 with API 2.5.0.
 
+## 2.9.1
+
+2.9.1 is a patch release on top of 2.9.0, dated 2026-12-28. The images and the Windows native packages stay on engine 0.5.0. On Windows the API starts from a working folder apart from its install folder, as AIDM UI starts it. The images start in test mode, the task output names each zip file that a task ignores, and the Docker Compose examples start the AIDM API images. No route, response field, flag or config key is added, renamed or removed.
+
+### Changed
+
+- The task output names each zip file that a task ignores and says that only `seed.zip` is unpacked. This holds for an uploaded zip file with another name, and for a zip file inside the archive of `zipurl` or inside the `images/` folder of `seed.zip`. Before, such a file went away without a word. The task runs as before. The documentation says so too, and it says that an error response has HTTP status 200, so a client must read the `error` field. Evidence: `tests/unit/task-files.test.js` creates tasks with such files through the API, with `7z` and without it (#15).
+- The Docker Compose examples in `contrib/` start the AIDM API images, for the CPU and for an NVIDIA GPU, and keep the results in a folder next to the file. The GPU example no longer runs as a privileged container. `contrib/config-default.json` holds only the token, and every other setting keeps its default. `contrib/README.md` says how to start, stop and update, and how to set a token. Evidence: `tests/unit/version-strings.test.js` fails when a file in `contrib/` names another version than `package.json`, and the pull request that closes #12 describes a run of the CPU example.
+- The development tools run on Bun. `docs/generateDocs.sh` starts the generator of `docs/swagger.json` with Bun, and its output is unchanged. `Gruntfile.js`, `.jshintrc`, `docs/generateDocs.bat` and the development packages `grunt`, `grunt-contrib-jshint`, `time-grunt` and `nodemon` are removed. Every production package keeps its version. `README.md` says how to restart the server after a change and how to make the API documentation again. Evidence: the comparison of `bun.lock` in the pull request that closes #13.
+
+### Fixed
+
+- On Windows the API reads the engine's list of options when its working folder is not its install folder, also when the install path has spaces. Before, it looked for `helpers\odm_python.bat` in the working folder, and the start stopped with `Cannot read list of options from AIDM (from temporary file)`. The folders `data` and `tmp` stay in the working folder. Evidence: `tests/unit/odm-runner-windows.test.js` checks the command line of the lookup, and the `windows-engine` scenario of the compatibility harness starts the API on Windows from a separate folder and reads `/options` (#145).
+- The images start in test mode. `docker run -p 3000:3000 <image> --test` runs a task from its creation to the download of its results, without the engine. Before, the start stopped with `ENOENT: no such file or directory, open '/var/www/tests/odm_options.json'`. The images now hold the sample files that test mode reads, and no other file of `tests/`. Evidence: `tests/unit/image-test-mode.test.js` runs a task on the files that each Dockerfile copies, and the build of each image starts the API in test mode (#143).
+
 ## 2.9.0
 
 2.9.0 is a feature release on top of 2.8.0, dated 2026-12-27. Anyone who uses the engine option `--sm-cluster` has one thing to do for the update: set the environment variable `AIDM_ALLOWED_CLUSTER_HOSTS` where the API starts, for example `AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000`. Without it a task with that option fails at the start, and its output names the value to set. No other task needs a new setting. The images and the Windows native packages move from engine 0.4.0 to engine 0.5.0, which adds `--pc-quality ultra-plus` for photos above 42 megapixels. In the API, a canceled task stays canceled until it is restarted, and a restart waits for the end of the last engine. The API also starts when it cannot write its log file, and then logs to the console only. No route, response field, flag or config key is renamed or removed.

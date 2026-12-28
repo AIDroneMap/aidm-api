@@ -32,7 +32,7 @@
         "access-control-allow-origin": "*"
       },
       "body": {
-        "sha256": "fe24fe01c2e1349bbbab5facb16fac1f180520184bf1893add8b78ef06209104",
+        "sha256": "ca4c552b9de578dc2fb950000ed1cd1484cf1a5677ae495cd0726bfb70d3a452",
         "length": 22384
       }
     }

@@ -12,6 +12,8 @@ const root = path.join(__dirname, '..', '..');
 // The API's working folder on Windows, against which a relative --odx_path resolves
 const apiFolder = 'C:\\AIDM package';
 const engine = 'C:\\AIDM package\\engine';
+// The folder of the executable and its resource files, apart from the working folder
+const installFolder = 'D:\\Program Files\\AIDM API';
 const logger = { info() {}, warn() {}, debug() {}, error() {} };
 
 // Output of "set" after win32env.bat, as cmd.exe /u writes it: UTF-16LE,
@@ -62,6 +64,7 @@ function loadRunner({ platform, setStatus = 0, odxPath, env }) {
         '../config.js': { odx_path: odxPath || (platform === 'win32' ? engine : '/code'), test: false },
         './logger': logger
     };
+    if (platform === 'win32') overrides['./appRoot'] = { resolve: (...parts) => path.win32.join(installFolder, ...parts) };
     const filename = path.join(root, 'libs', 'odmRunner.js');
     const originalRequire = createRequire(filename);
     const context = vm.createContext({
@@ -162,6 +165,21 @@ test('on Windows a relative --odx_path resolves against the API working folder',
     expect(file).toBe(`${engine}\\python\\python.exe`);
     expect(args.slice(0, 3)).toEqual(['-X', 'utf8', `${engine}\\run.py`]);
     expect(options.cwd).toBe(engine);
+});
+
+test('on Windows the option lookup starts the helper of the install folder from another working folder', () => {
+    const { runner, calls } = loadRunner({ platform: 'win32' });
+    runner.getJsonOptions(() => {});
+
+    expect(calls.spawn).toHaveLength(1);
+    const { file, args, options } = calls.spawn[0];
+    // With a shell, the file and the arguments become one command line, joined by spaces
+    expect(options.shell).toBe(true);
+    expect([file, ...args].join(' ')).toBe(
+        `"${installFolder}\\helpers\\odm_python.bat" "${installFolder}\\helpers\\odmOptionsToJson.py" --project-path "${engine}" bogusname`);
+    // The helper stays in the working folder of the API
+    expect(options.cwd).toBeUndefined();
+    expect(options.env.ODX_PATH).toBe(engine);
 });
 
 test('on Windows the engine output streams and its exit code reaches the caller', () => {

@@ -222,7 +222,9 @@ module.exports = {
         }
         
         if (os.platform() === "win32"){
-            getOdmOptions("helpers\\odm_python.bat", done);
+            // The API's working folder can be another folder than the one that holds
+            // helpers\. Quoted, because the shell splits the path at a space.
+            getOdmOptions(`"${appRoot.resolve("helpers", "odm_python.bat")}"`, done);
         }else{
             // Try Python3 first
             getOdmOptions("python3", (err, result) => {
