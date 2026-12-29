@@ -1,0 +1,1 @@
+- The status paragraph of `README.md` says that AIDM UI 0.3.1 installs the engine on Windows, and names the two Windows Server 2025 runs that tested it. Before, it described AIDM UI 0.2.1, which did not install on Windows. Evidence: the [Windows test record](https://github.com/AIDroneMap/aidm-ui/issues/220#issuecomment-8179861069) (#147).
