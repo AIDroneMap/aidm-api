@@ -4,7 +4,7 @@
 
 AIDM API is a REST server that accepts drone images, runs the AIDM engine on them, and returns the results. It is forked from [NodeODX](https://github.com/WebODM/NodeODX) and keeps the same API, so clients such as [WebODM](https://github.com/WebODM/WebODM), PyODX and CloudODX can connect to it without changes.
 
-> **Status: 2.9.1.** AIDM API 2.9.1 runs on Bun and ships as one executable, on top of the AIDM 0.5.0 engine. For Windows, the release has two [native packages](#windows-native-packages) with the engine inside. [AIDM UI](https://github.com/AIDroneMap/aidm-ui) 0.2.1 installs the engine on an operator's computer from this API's signed release manifest, but not on Windows. The [changelog](CHANGELOG.md) lists what changed.
+> **Status: 2.9.1.** AIDM API 2.9.1 runs on Bun and ships as one executable, on top of the AIDM 0.5.0 engine. For Windows, the release has two [native packages](#windows-native-packages) with the engine inside. [AIDM UI](https://github.com/AIDroneMap/aidm-ui) 0.3.1 installs the engine on an operator's computer from this API's signed release manifest, also on Windows. Two [test runs on Windows Server 2025](https://github.com/AIDroneMap/aidm-ui/issues/220#issuecomment-8179861069), one on the CPU and one on an NVIDIA L4, installed this release, processed the full sample survey and passed the download checks. The [changelog](CHANGELOG.md) lists what changed.
 
 Documentation is at [aidronemap.dev](https://aidronemap.dev): [running the API](https://aidronemap.dev/api/running/), [configuration](https://aidronemap.dev/api/configuration/), the [API reference](https://aidronemap.dev/api/reference/) and [clients](https://aidronemap.dev/api/clients/). News is on [aidronemap.org](https://aidronemap.org).
 
